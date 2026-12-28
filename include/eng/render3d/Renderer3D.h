@@ -88,11 +88,13 @@ struct DrawParams3D {
 // one picture. HUD, text and 2D world drawing go on top as usual.
 //
 //   if (!r2d.beginFrame()) continue;
-//   r3d.begin(camera, environment, style);     // also points r2d's world at the scene
+//   r3d.begin(camera, environment, style);     // points r2d's world at the scene, and lays the
+//                                              // scene's picture into the 2D stream: 2D drawn
+//                                              // from here on is over it
 //   r3d.draw(mesh, transform, {...});  r3d.addLight({...});
 //   r2d.beginScene(lit) ... r2d.endScene();    // 2D drawing *inside* the scene
-//   r3d.end();                                 // the scene lands in the 2D stream here
-//   r2d.draw...(world or screen)               // over it
+//   r3d.end();
+//   r2d.draw...(world or screen)               // over the scene
 //   r2d.endFrame();
 //
 // Conventions (axes, units, winding) are Camera3D.h's. One per Renderer2D.

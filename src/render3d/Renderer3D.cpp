@@ -572,7 +572,7 @@ void Renderer3D::begin(const Camera3D& camera, const Environment3D& environment,
 
     glm::vec2 screen = m_r2d.screenSize();
     m_pixel = style.pixelRows > 0 ? std::max(1, int(std::lround(screen.y / float(style.pixelRows)))) : 1;
-    // A few pixels to spare around the screen, for the sub-pixel shift end() makes.
+    // A few pixels to spare around the screen, for the sub-pixel shift below.
     int margin = m_pixel > 1 ? 4 : 0;
     auto w = uint32_t(int(std::ceil(screen.x / float(m_pixel))) + margin), h = uint32_t(int(std::ceil(screen.y / float(m_pixel))) + margin);
     if (w != m_extent.width || h != m_extent.height) createTargets(w, h);
@@ -582,7 +582,7 @@ void Renderer3D::begin(const Camera3D& camera, const Environment3D& environment,
     if (m_pixel > 1 && camera.orthographic()) {
         // Draw from the nearest point on the world's own pixel grid: the same
         // surface always lands on the same pixels, so nothing crawls as the
-        // camera glides; end() makes up the difference in screen pixels.
+        // camera glides; the picture is then shifted by the difference.
         float step = float(m_pixel) / camera.pixelsPerUnit;
         glm::vec3 r = camera.right(), u = camera.up(), f = camera.forward();
         glm::vec2 cell{std::round(glm::dot(camera.target, r) / step), std::round(glm::dot(camera.target, u) / step)};
@@ -593,6 +593,19 @@ void Renderer3D::begin(const Camera3D& camera, const Environment3D& environment,
         // (its pixels aren't world-fixed; match the spare margin's wider view)
         m_drawCamera.fovY = 2.0f * std::atan(std::tan(camera.fovY * 0.5f) * m_viewport.y / screen.y);
     }
+
+    // The picture goes into the 2D stream now, though it's rendered (ahead of
+    // the 2D passes) from everything drawn until endFrame.
+    Sprite s;
+    s.texture = m_output;
+    s.space = Space::Screen;
+    s.pos = screen * 0.5f;
+    if (m_pixel > 1 && camera.orthographic()) {
+        glm::vec3 d = m_drawCamera.target - m_camera.target;
+        s.pos += glm::round(glm::vec2(glm::dot(d, camera.right()), -glm::dot(d, camera.up())) * camera.pixelsPerUnit);
+    }
+    s.size = m_viewport;
+    m_r2d.draw(s);
 }
 
 void Renderer3D::draw(MeshId mesh, const glm::mat4& transform, const DrawParams3D& p) {
@@ -608,22 +621,7 @@ void Renderer3D::addLight(const PointLight3D& light) {
     if (m_active && light.radius > 0.0f && light.intensity > 0.0f) m_lights.push_back(light);
 }
 
-void Renderer3D::end() {
-    if (!m_active) return;
-    m_r2d.endScene();
-    glm::vec2 shift{0.0f};
-    if (m_pixel > 1) {
-        glm::vec3 d = m_drawCamera.target - m_camera.target;
-        shift = glm::round(glm::vec2(glm::dot(d, m_camera.right()), -glm::dot(d, m_camera.up())) * m_camera.pixelsPerUnit);
-        if (!m_camera.orthographic()) shift = {0.0f, 0.0f};
-    }
-    Sprite s;
-    s.texture = m_output;
-    s.space = Space::Screen;
-    s.pos = m_r2d.screenSize() * 0.5f + shift;
-    s.size = m_viewport;
-    m_r2d.draw(s);
-}
+void Renderer3D::end() { m_r2d.endScene(); }
 
 void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     if (!m_active) return;
