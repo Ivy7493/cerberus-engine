@@ -1,0 +1,77 @@
+#version 450
+// The lit scene -> the picture: outlines, creases, palette, sRGB.
+layout(set = 0, binding = 0) uniform sampler2D sceneColor;
+layout(set = 0, binding = 1) uniform sampler2D sceneNormal;
+layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
+layout(push_constant) uniform Push {
+    vec4 right;   // world-space camera axes
+    vec4 up;
+    vec4 toward;  // toward the viewer
+    vec4 depth;   // orthographic: range, 0. perspective: near, far. z = 1 if orthographic, w = scene pixel in world units (perspective: per unit of depth)
+    vec4 look;    // outline, crease, color levels, saturation
+    vec4 origin;  // xy = dither origin, z = outline width in scene pixels
+} pc;
+layout(location = 0) out vec4 outColor;
+
+float viewDepth(ivec2 p) {
+    float d = texelFetch(sceneDepth, clamp(p, ivec2(0), textureSize(sceneDepth, 0) - 1), 0).r;
+    return pc.depth.z > 0.5 ? d * pc.depth.x : pc.depth.x * pc.depth.y / (pc.depth.y - d * (pc.depth.y - pc.depth.x));
+}
+vec3 unpackNormal(vec2 e) {
+    e = e * 2.0 - 1.0;
+    vec3 n = vec3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    if (n.y < 0.0) n.xz = (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
+}
+float bayer(ivec2 q) {
+    ivec2 p = ivec2(floor(vec2(q) - pc.origin.xy)) & 3;
+    int x = p.x ^ p.y;
+    int v = ((x & 1) << 3) | ((p.y & 1) << 2) | (x & 2) | ((p.y & 2) >> 1);
+    return (float(v) + 0.5) / 16.0;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 c = texelFetch(sceneColor, p, 0).rgb;
+    vec4 g = texelFetch(sceneNormal, p, 0);
+
+    if (g.b > 0.0 && (pc.look.x > 0.0 || pc.look.y > 0.0)) {
+        float z = viewDepth(p);
+        vec3 n = unpackNormal(g.rg);
+        // The surface's own slope in view space: how much further a neighbour
+        // on the same plane would be. Only a gap beyond that is an edge.
+        vec3 v = vec3(dot(n, pc.right.xyz), dot(n, pc.up.xyz), max(dot(n, pc.toward.xyz), 0.12));
+        int w = max(1, int(pc.origin.z));
+        float unit = pc.depth.w * (pc.depth.z > 0.5 ? 1.0 : z) * float(w);
+        const ivec2 dirs[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));  // y down
+        float edge = 0.0, crease = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            ivec2 q = p + dirs[i] * w;
+            float dz = viewDepth(q) - z;
+            float expected = (v.x * float(dirs[i].x) - v.y * float(dirs[i].y)) / v.z * unit;
+            float gap = dz - expected;
+            edge = max(edge, smoothstep(0.12, 0.3, gap - unit * 1.5));
+            if (abs(gap) < 0.12 + unit * 1.5) {
+                vec4 h = texelFetch(sceneNormal, clamp(q, ivec2(0), textureSize(sceneNormal, 0) - 1), 0);
+                vec3 m = unpackNormal(h.rg);
+                // One side of the fold only (the face turned more to the light above), so lines stay one pixel thin.
+                float side = dot(n - m, vec3(0.3, 1.0, 0.45));
+                if (h.b > 0.0 && side > 0.01) crease = max(crease, smoothstep(0.25, 0.7, 1.0 - dot(n, m)));
+            }
+        }
+        c *= 1.0 - edge * pc.look.x * g.b;
+        c *= 1.0 + crease * (1.0 - edge) * pc.look.y * 2.0 * g.b;
+    }
+
+    // A soft shoulder instead of clipping where lights pile up.
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak > 0.8) c *= (0.8 + 0.2 * (1.0 - exp(-(peak - 0.8) * 2.0))) / peak;
+    c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, pc.look.w);
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    if (pc.look.z >= 2.0) {
+        float n = pc.look.z - 1.0;
+        c = floor(c * n + bayer(p)) / n;
+    }
+    outColor = vec4(c, 1.0);
+}

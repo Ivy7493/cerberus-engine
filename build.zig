@@ -34,6 +34,8 @@ const eng_sources = [_][]const u8{
     "src/render/Text.cpp",
     "src/render/Shapes.cpp",
     "src/render/DrawList.cpp",
+    "src/render3d/Mesh3D.cpp",
+    "src/render3d/Renderer3D.cpp",
     "src/ui/Ui.cpp",
     "src/ui/Widgets.cpp",
     "src/net/UdpSocket.cpp",
@@ -109,7 +111,15 @@ const pc_headers_linux = [_][]const u8{
     "x11", "xcursor", "xrandr", "xinerama", "xi", "xext", "xrender", "xfixes", "xkbcommon", "wayland-client",
 };
 
-const shaders = [_][]const u8{ "sprite.vert", "sprite.frag" };
+const shaders = [_][]const u8{
+    "sprite.vert",    "sprite.frag",
+    "mesh3d.vert",    "mesh3d.frag",
+    "shadow3d.vert",  "scene2d.vert",
+    "scene2d.frag",   "fullscreen.vert",
+    "style3d.frag",
+};
+/// #included by the above: named so that editing one rebuilds them.
+const shader_includes = [_][]const u8{"scene3d.glsl"};
 
 const steam_sdk = "third_party/steamworks";
 
@@ -197,6 +207,7 @@ pub fn build(b: *std.Build) void {
     for (shaders) |shader| {
         const glslc = b.addSystemCommand(&.{ "glslc", "-mfmt=c" });
         glslc.addFileArg(b.path(b.fmt("shaders/{s}", .{shader})));
+        for (shader_includes) |header| glslc.addFileInput(b.path(b.fmt("shaders/{s}", .{header})));
         glslc.addArg("-o");
         const inc = glslc.addOutputFileArg(b.fmt("{s}.inc", .{shader}));
         _ = gen.addCopyFile(inc, b.fmt("{s}.inc", .{shader}));
@@ -244,25 +255,32 @@ pub fn build(b: *std.Build) void {
     if (steam) lib.installHeadersDirectory(b.path(steam_sdk ++ "/public/steam"), "steam", .{});
     b.installArtifact(lib);
 
-    // ── ui-demo: eng::ui's showcase and visual check (Linux dev builds) ─────
-    //   zig build ui-demo [-- --screenshot out.png] [-- --fonts dir]
+    // ── Demos: visual checks for a module each (Linux dev builds) ───────────
+    //   zig build ui-demo      [-- --screenshot out.png] [-- --fonts dir]
+    //   zig build scene3d-demo [-- --style pixel|cel|smooth] [-- --screenshot out.png]
     // Linked like link() does for games, but against this build's libeng.
     if (!is_windows) {
-        const demo_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
-        demo_mod.addCSourceFile(.{ .file = b.path("examples/ui_demo.cpp"), .flags = &cxx_flags });
-        demo_mod.linkLibrary(lib);
-        addPublicMacros(demo_mod, false);
-        for (pc_headers_common) |pkg| addPkgConfigIncludes(b, demo_mod, pkg);
-        if (steam) {
-            demo_mod.addObjectFile(b.path(steamLib(false, .link)));
-            demo_mod.addRPath(b.path(steam_sdk ++ "/redistributable_bin/linux64"));
+        const demos = [_][3][]const u8{
+            .{ "ui-demo", "examples/ui_demo.cpp", "Build and run eng::ui's demo" },
+            .{ "scene3d-demo", "examples/scene3d_demo.cpp", "Build and run eng::Renderer3D's demo" },
+        };
+        for (demos) |d| {
+            const demo_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+            demo_mod.addCSourceFile(.{ .file = b.path(d[1]), .flags = &cxx_flags });
+            demo_mod.linkLibrary(lib);
+            addPublicMacros(demo_mod, false);
+            for (pc_headers_common) |pkg| addPkgConfigIncludes(b, demo_mod, pkg);
+            if (steam) {
+                demo_mod.addObjectFile(b.path(steamLib(false, .link)));
+                demo_mod.addRPath(b.path(steam_sdk ++ "/redistributable_bin/linux64"));
+            }
+            demo_mod.addObjectFile(.{ .cwd_relative = vulkanLoader(b) });
+            const demo = b.addExecutable(.{ .name = d[0], .root_module = demo_mod });
+            const run_demo = b.addRunArtifact(demo);
+            run_demo.setCwd(b.path("."));
+            run_demo.addPassthruArgs();
+            b.step(d[0], d[2]).dependOn(&run_demo.step);
         }
-        demo_mod.addObjectFile(.{ .cwd_relative = vulkanLoader(b) });
-        const demo = b.addExecutable(.{ .name = "ui-demo", .root_module = demo_mod });
-        const run_demo = b.addRunArtifact(demo);
-        run_demo.setCwd(b.path("."));
-        run_demo.addPassthruArgs();
-        b.step("ui-demo", "Build and run eng::ui's demo").dependOn(&run_demo.step);
     }
 
     // ── zig build test ───────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "eng/render/VulkanUtils.h"
+#include "eng/render3d/Camera3D.h"
 
 #include <glm/glm.hpp>
 #include <vulkan/vulkan.h>
@@ -56,6 +57,15 @@ struct Sprite {
     glm::vec4 color{1.0f};
     BlendMode blend = BlendMode::Alpha;
     Space space = Space::World;
+};
+
+// Work recorded into the frame's command buffer ahead of the 2D passes (the
+// 3D renderer; anything else that renders to a texture). `frame` is the frame
+// in flight, 0..kFramesInFlight-1: its previous GPU work has finished.
+class FramePass {
+public:
+    virtual ~FramePass() = default;
+    virtual void record(VkCommandBuffer cmd, uint32_t frame) = 0;
 };
 
 // Immediate-mode 2D sprite renderer (sprites, shapes, text) on one render pass.
@@ -125,9 +135,29 @@ public:
     // World view: `center` lands mid-screen, `pixelsPerUnit` scales world
     // units to framebuffer pixels.
     void setCamera(const glm::vec2& center, float pixelsPerUnit);
+    // World view through a 3D camera: Space::World becomes the ground plane of
+    // that scene, (x, y) -> (x, 0, y), so 2D world drawing lies on the floor.
+    // worldToScreen / screenToWorld follow it. setCamera(vec2, float) goes back.
+    void setCamera(const Camera3D& camera);
+    bool is3D() const { return m_is3D; }
+    const Camera3D& camera3D() const { return m_camera3D; }
+    // Until clearUpright(), Space::World draws stand up facing the 3D camera
+    // instead of lying on the ground: the 2D point `pivot` sits on the ground
+    // at `anchor` (raised by `height`), and the rest of the drawing extends
+    // from it on screen exactly as it would in 2D. Ignored in a 2D view.
+    void setUpright(const glm::vec2& anchor, const glm::vec2& pivot, float height = 0.0f);
+    void clearUpright() { m_upright = false; }
+    // Between these, Space::World draws go into the 3D scene (Renderer3D)
+    // rather than over it: hidden by what's in front, and given the scene's
+    // pixel/outline style. `lit`: shaded by the scene's lights. Needs a
+    // Renderer3D drawing this frame.
+    void beginScene(bool lit);
+    void endScene() { m_inScene = false; }
+
     glm::vec2 cameraCenter() const { return m_camCenter; }
     float pixelsPerUnit() const { return m_pixelsPerUnit; }
-    glm::vec2 worldToScreen(const glm::vec2& world) const;
+    glm::vec2 worldToScreen(const glm::vec2& world) const;  // (follows setUpright)
+    glm::vec2 worldToScreen(const glm::vec3& world) const;  // 3D view only
     glm::vec2 screenToWorld(const glm::vec2& screen) const;
     glm::vec2 screenSize() const;
 
@@ -205,7 +235,18 @@ public:
 
     VulkanContext& context() { return *m_context; }
 
+    // ── For other renderers (Renderer3D) ──
+    static constexpr int kFramesInFlight = 2;
+    void setFramePass(FramePass* pass) { m_framePass = pass; }
+    VkCommandPool commandPool() const { return m_commandPool; }
+    VkDescriptorSetLayout textureSetLayout() const { return m_textureSetLayout; }
+    // A texture slot for an image someone else owns, in
+    // SHADER_READ_ONLY_OPTIMAL whenever the 2D passes run. Pass the slot back
+    // to point it at a new image (after a resize, with the device idle).
+    TextureId setExternalTexture(TextureId slot, VkImageView view, VkSampler sampler, uint32_t width, uint32_t height);
+
 private:
+    friend class Renderer3D;  // records the beginScene() batches inside its own pass
     struct Vertex {
         glm::vec2 pos;
         glm::vec2 uv;
@@ -218,6 +259,7 @@ private:
         uint32_t clip;  // index into m_clips; 0 = whole target
         uint32_t firstIndex;
         uint32_t indexCount;
+        bool lit = false;  // scene batches only
     };
     struct Font;  // src/render/Font.h
     struct FontSize;
@@ -246,7 +288,12 @@ private:
         void* vertexMapped = nullptr;
     };
 
-    static constexpr int kFramesInFlight = 2;
+    // What the GPU gets: `pos` in the 3D scene, or (x, 0, y) in 2D views and screen space.
+    struct GpuVertex {
+        glm::vec3 pos;
+        glm::vec2 uv;
+        glm::vec4 color;
+    };
     static constexpr uint32_t kMaxSprites = 65536;  // lights' shadow fans take a share
     // Room for one more quad; counts it as dropped when there isn't.
     bool quadFits() {
@@ -322,8 +369,9 @@ private:
     bool m_frameActive = false;
 
     std::vector<Texture> m_textures;
-    std::vector<Vertex> m_vertices;
+    std::vector<GpuVertex> m_vertices;
     std::vector<Batch> m_batches;
+    std::vector<Batch> m_sceneBatches;  // beginScene(): drawn by the FramePass
     std::vector<VkRect2D> m_clips;       // this frame's clip rects; [0] is a placeholder for "none"
     std::vector<uint32_t> m_clipStack;  // indices into m_clips
     std::vector<std::unique_ptr<Font>> m_fonts;
@@ -331,6 +379,15 @@ private:
     glm::vec4 m_clearColor{0.05f, 0.05f, 0.07f, 1.0f};
     glm::vec2 m_camCenter{0.0f};
     float m_pixelsPerUnit = 1.0f;
+    glm::vec3 worldPoint(const glm::vec2& p) const;  // Space::World -> the 3D scene (ground or upright)
+    bool m_is3D = false;
+    Camera3D m_camera3D;
+    bool m_upright = false;
+    glm::vec3 m_uprightAnchor{0.0f}, m_uprightRight{1, 0, 0}, m_uprightUp{0, 1, 0};
+    glm::vec2 m_uprightPivot{0.0f};
+    bool m_inScene = false;
+    bool m_sceneLit = false;
+    FramePass* m_framePass = nullptr;
     std::string m_screenshotPath;
     float m_uiScale = 1.0f;
 };

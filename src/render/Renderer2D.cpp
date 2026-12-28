@@ -34,9 +34,17 @@ const uint32_t kSpriteFragSpv[] =
 constexpr VkFormat kLightmapFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
 struct PushConstants {
-    glm::vec2 scale;
-    glm::vec2 offset;
+    glm::mat4 toClip;
 };
+
+// (x, 0, y) -> clip, for a flat view: position * scale + offset.
+glm::mat4 flatView(glm::vec2 scale, glm::vec2 offset) {
+    glm::mat4 m(0.0f);
+    m[0][0] = scale.x;
+    m[2][1] = scale.y;
+    m[3] = {offset, 0.0f, 1.0f};
+    return m;
+}
 
 VkShaderModule createShaderModule(VkDevice device, const uint32_t* code, size_t sizeBytes) {
     VkShaderModuleCreateInfo info{};
@@ -255,11 +263,11 @@ VkPipeline Renderer2D::createPipeline(VkRenderPass pass, BlendMode blendMode) {
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = m_fragModule;
     stages[1].pName = "main";
-    VkVertexInputBindingDescription vbind{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputBindingDescription vbind{0, sizeof(GpuVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attrs[3] = {
-        {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, pos)},
-        {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
-        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, color)},
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(GpuVertex, pos)},
+        {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(GpuVertex, uv)},
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuVertex, color)},
     };
     VkPipelineVertexInputStateCreateInfo vertexInput{};
     vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -417,7 +425,7 @@ void Renderer2D::createFrameResources() {
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
-    VkDeviceSize vbSize = sizeof(Vertex) * kMaxSprites * 4;
+    VkDeviceSize vbSize = sizeof(GpuVertex) * kMaxSprites * 4;
     for (auto& f : m_frames) {
         if (vkAllocateCommandBuffers(dev, &alloc, &f.cmd) != VK_SUCCESS ||
             vkCreateSemaphore(dev, &semInfo, nullptr, &f.imageAvailable) != VK_SUCCESS ||
@@ -580,6 +588,20 @@ TextureId Renderer2D::loadTexture(const std::string& path) {
     return id;
 }
 
+TextureId Renderer2D::setExternalTexture(TextureId slot, VkImageView view, VkSampler sampler, uint32_t width, uint32_t height) {
+    Texture tex;  // (`res` stays empty: the image isn't ours to destroy)
+    tex.descriptor = allocateTextureSet(sampler, view);
+    tex.width = width;
+    tex.height = height;
+    if (slot > kGlow && slot < m_textures.size()) {
+        freeTextureSet(m_textures[slot].descriptor);
+        m_textures[slot] = tex;
+        return slot;
+    }
+    m_textures.push_back(tex);
+    return static_cast<TextureId>(m_textures.size() - 1);
+}
+
 glm::ivec2 Renderer2D::textureSize(TextureId id) const {
     if (id >= m_textures.size()) return {0, 0};
     return {m_textures[id].width, m_textures[id].height};
@@ -590,6 +612,39 @@ glm::ivec2 Renderer2D::textureSize(TextureId id) const {
 void Renderer2D::setCamera(const glm::vec2& center, float pixelsPerUnit) {
     m_camCenter = center;
     m_pixelsPerUnit = pixelsPerUnit;
+    m_is3D = false;
+}
+
+void Renderer2D::setCamera(const Camera3D& camera) {
+    m_camera3D = camera;
+    m_is3D = true;
+    m_camCenter = {camera.target.x, camera.target.z};
+    m_pixelsPerUnit = camera.orthographic()
+                          ? camera.pixelsPerUnit
+                          : screenSize().y * 0.5f / (std::tan(camera.fovY * 0.5f) * camera.distance);  // at the target
+}
+
+void Renderer2D::setUpright(const glm::vec2& anchor, const glm::vec2& pivot, float height) {
+    m_upright = true;
+    m_uprightAnchor = {anchor.x, height, anchor.y};
+    m_uprightPivot = pivot;
+    m_uprightRight = m_camera3D.right();
+    // Straight up in the world, stretched so a unit covers a unit on screen
+    // despite the camera's tilt.
+    m_uprightUp = {0.0f, 1.0f / std::max(0.05f, m_camera3D.up().y), 0.0f};
+}
+
+glm::vec3 Renderer2D::worldPoint(const glm::vec2& p) const {
+    if (m_is3D && m_upright) {
+        glm::vec2 o = p - m_uprightPivot;
+        return m_uprightAnchor + m_uprightRight * o.x - m_uprightUp * o.y;
+    }
+    return {p.x, 0.0f, p.y};
+}
+
+void Renderer2D::beginScene(bool lit) {
+    m_inScene = m_is3D && m_framePass;
+    m_sceneLit = lit;
 }
 
 glm::vec2 Renderer2D::screenSize() const {
@@ -598,10 +653,19 @@ glm::vec2 Renderer2D::screenSize() const {
 }
 
 glm::vec2 Renderer2D::worldToScreen(const glm::vec2& world) const {
+    if (m_is3D) return m_camera3D.project(worldPoint(world), screenSize());
     return (world - m_camCenter) * m_pixelsPerUnit + screenSize() * 0.5f;
 }
 
+glm::vec2 Renderer2D::worldToScreen(const glm::vec3& world) const {
+    return m_camera3D.project(world, screenSize());
+}
+
 glm::vec2 Renderer2D::screenToWorld(const glm::vec2& screen) const {
+    if (m_is3D) {
+        glm::vec3 g = m_camera3D.pickGround(screen, screenSize());
+        return {g.x, g.z};
+    }
     return (screen - screenSize() * 0.5f) / m_pixelsPerUnit + m_camCenter;
 }
 
@@ -652,19 +716,22 @@ void Renderer2D::pushVertices(const Vertex* v, TextureId texture, BlendMode blen
 // The quad as given (UVs already in `tex`), into the current batch or a new one.
 void Renderer2D::appendQuad(const Vertex* v, TextureId tex, BlendMode blend, Space space) {
     auto firstIndex = static_cast<uint32_t>(m_vertices.size() / 4 * 6);
-    m_vertices.insert(m_vertices.end(), v, v + 4);
+    for (int i = 0; i < 4; ++i)
+        m_vertices.push_back({space == Space::World ? worldPoint(v[i].pos) : glm::vec3(v[i].pos.x, 0.0f, v[i].pos.y), v[i].uv, v[i].color});
+    bool inScene = m_inScene && !m_inLights && space == Space::World;
     // Clips are a screen/UI thing; the lightmap pass ignores them.
-    uint32_t clip = m_inLights || m_clipStack.empty() ? 0 : m_clipStack.back();
-    std::vector<Batch>& batches = m_inLights ? m_lightBatches : m_batches;
+    uint32_t clip = m_inLights || inScene || m_clipStack.empty() ? 0 : m_clipStack.back();
+    std::vector<Batch>& batches = m_inLights ? m_lightBatches : inScene ? m_sceneBatches : m_batches;
+    bool lit = inScene && m_sceneLit;
     if (!batches.empty()) {
         Batch& last = batches.back();
-        if (last.texture == tex && last.blend == blend && last.space == space && last.clip == clip &&
+        if (last.texture == tex && last.blend == blend && last.space == space && last.clip == clip && last.lit == lit &&
             last.firstIndex + last.indexCount == firstIndex) {
             last.indexCount += 6;
             return;
         }
     }
-    batches.push_back({tex, blend, space, clip, firstIndex, 6});
+    batches.push_back({tex, blend, space, clip, firstIndex, 6, lit});
 }
 
 void Renderer2D::pushQuad(const glm::vec2 (&p)[4], const glm::vec4& color, Space space) {
@@ -847,6 +914,9 @@ bool Renderer2D::beginFrame() {
     m_vertices.clear();
     m_batches.clear();
     m_lightBatches.clear();
+    m_sceneBatches.clear();
+    m_inScene = false;
+    m_upright = false;
     m_clips.resize(1);
     m_clipStack.clear();
     m_inLights = false;
@@ -868,7 +938,7 @@ void Renderer2D::endFrame() {
     ++m_lastStats.frame;
 
     FrameResources& f = m_frames[m_frameIndex];
-    std::memcpy(f.vertexMapped, m_vertices.data(), m_vertices.size() * sizeof(Vertex));
+    std::memcpy(f.vertexMapped, m_vertices.data(), m_vertices.size() * sizeof(GpuVertex));
 
     VkCommandBuffer cmd = f.cmd;
     vkResetCommandBuffer(cmd, 0);
@@ -877,7 +947,9 @@ void Renderer2D::endFrame() {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &begin);
 
-    // The lightmap first, so the main pass can composite it.
+    if (m_framePass) m_framePass->record(cmd, m_frameIndex);
+
+    // The lightmap next, so the main pass can composite it.
     if (m_lightsUsed) {
         const Lightmap& lm = m_lightmaps[m_frameIndex];
         VkClearValue ambient{};
@@ -961,8 +1033,9 @@ void Renderer2D::recordBatches(VkCommandBuffer cmd, const std::vector<Batch>& ba
 
     // Same mapping in both passes: positions go to NDC, whatever the target's size.
     glm::vec2 size = screenSize();
-    PushConstants screenPc{2.0f / size, glm::vec2(-1.0f)};
-    PushConstants worldPc{2.0f * m_pixelsPerUnit / size, -2.0f * m_camCenter * m_pixelsPerUnit / size};
+    PushConstants screenPc{flatView(2.0f / size, glm::vec2(-1.0f))};
+    PushConstants worldPc{m_is3D ? m_camera3D.viewProj(size)
+                                 : flatView(2.0f * m_pixelsPerUnit / size, -2.0f * m_camCenter * m_pixelsPerUnit / size)};
 
     VkPipeline bound = VK_NULL_HANDLE;
     uint32_t boundClip = 0;  // the caller set the full-target scissor
