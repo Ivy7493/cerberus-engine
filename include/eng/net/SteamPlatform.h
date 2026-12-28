@@ -119,9 +119,13 @@ private:
     CCallResult<SteamPlatform, LobbyCreated_t> m_lobbyCreated;
     CCallResult<SteamPlatform, LobbyEnter_t> m_lobbyEnterResult;
 
-    STEAM_CALLBACK(SteamPlatform, onJoinRequested, GameLobbyJoinRequested_t);
-    STEAM_CALLBACK(SteamPlatform, onLobbyChatUpdate, LobbyChatUpdate_t);
-    STEAM_CALLBACK(SteamPlatform, onLobbyInvite, LobbyInvite_t);
+    // Not STEAM_CALLBACK's short form: it finds `this` through a null pointer, which traps in Debug builds (UBSan).
+    void onJoinRequested(GameLobbyJoinRequested_t* request);
+    void onLobbyChatUpdate(LobbyChatUpdate_t* update);
+    void onLobbyInvite(LobbyInvite_t* invite);
+    CCallback<SteamPlatform, GameLobbyJoinRequested_t> m_joinRequested{this, &SteamPlatform::onJoinRequested};
+    CCallback<SteamPlatform, LobbyChatUpdate_t> m_lobbyChatUpdate{this, &SteamPlatform::onLobbyChatUpdate};
+    CCallback<SteamPlatform, LobbyInvite_t> m_lobbyInvite{this, &SteamPlatform::onLobbyInvite};
 #endif
 };
 

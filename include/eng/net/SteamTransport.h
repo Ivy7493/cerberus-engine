@@ -38,8 +38,11 @@ private:
     std::vector<TransportEvent> m_pendingEvents;
 
 #ifdef ENG_HAVE_STEAM
-    STEAM_CALLBACK(SteamTransport, onSessionRequest, SteamNetworkingMessagesSessionRequest_t);
-    STEAM_CALLBACK(SteamTransport, onSessionFailed, SteamNetworkingMessagesSessionFailed_t);
+    // (Not STEAM_CALLBACK: see SteamPlatform.h.)
+    void onSessionRequest(SteamNetworkingMessagesSessionRequest_t* request);
+    void onSessionFailed(SteamNetworkingMessagesSessionFailed_t* failure);
+    CCallback<SteamTransport, SteamNetworkingMessagesSessionRequest_t> m_sessionRequest{this, &SteamTransport::onSessionRequest};
+    CCallback<SteamTransport, SteamNetworkingMessagesSessionFailed_t> m_sessionFailed{this, &SteamTransport::onSessionFailed};
 #endif
 };
 
