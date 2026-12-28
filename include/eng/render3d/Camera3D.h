@@ -74,11 +74,14 @@ struct Camera3D {
     }
     glm::mat4 viewProj(glm::vec2 viewport) const { return proj(viewport) * view(); }
 
-    // World -> framebuffer pixels (meaningless behind a perspective camera).
+    // World -> framebuffer pixels. Behind a perspective camera: far off the screen.
     glm::vec2 project(glm::vec3 world, glm::vec2 viewport) const {
         glm::vec4 c = viewProj(viewport) * glm::vec4(world, 1.0f);
+        if (c.w < 0.05f) return glm::vec2(-1e6f);
         return (glm::vec2(c) / c.w * 0.5f + 0.5f) * viewport;
     }
+    // How far in front of the eye a point is, along the view.
+    float depth(glm::vec3 world) const { return glm::dot(world - eye(), forward()); }
     struct Ray {
         glm::vec3 origin, dir;
     };

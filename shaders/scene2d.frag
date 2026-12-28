@@ -14,6 +14,7 @@ layout(location = 1) out vec4 outNormal;
 
 void main() {
     vec4 c = texture(tex, uv) * color;
+    c.a *= 1.0 - farAway(world);
     if (c.a < 0.004) discard;
     c.rgb = toLinear(c.rgb);
     // Flat art has no normals: light it as the ground it stands on, unbanded.

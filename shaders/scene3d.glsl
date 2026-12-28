@@ -7,11 +7,12 @@ layout(set = 1, binding = 0) uniform Frame {
     mat4 shadowViewProj;
     vec4 sunDir;         // xyz toward the sun
     vec4 sunColor;       // linear, intensity applied; w = shadow strength
-    vec4 ambientSky;     // linear
-    vec4 ambientGround;  // linear
+    vec4 ambientSky;     // linear; w = distance fog start
+    vec4 ambientGround;  // linear; w = distance fog end (0 = off)
     vec4 fogColor;       // linear; w = depth (0 = off)
     vec4 band;           // bands, softness, dither, fog top
     vec4 origin;         // xy = dither pattern origin (scene pixels), z = lights, w = 1 / shadow map size
+    vec4 eye;            // xyz = where the camera stands
     vec4 lightPos[MAX_LIGHTS];    // w = radius
     vec4 lightColor[MAX_LIGHTS];  // linear, intensity applied
 } frame;
@@ -68,9 +69,14 @@ vec3 banded(vec3 light, vec2 pixel) {
 
 vec3 ambientLight(vec3 n) { return mix(frame.ambientGround.rgb, frame.ambientSky.rgb, n.y * 0.5 + 0.5); }
 
-vec3 fogged(vec3 color, float height) {
-    if (frame.fogColor.w <= 0.0) return color;
-    return mix(color, frame.fogColor.rgb, smoothstep(0.0, 1.0, (frame.band.w - height) / frame.fogColor.w));
+// 0..1 lost in the distance.
+float farAway(vec3 world) {
+    if (frame.ambientGround.w <= 0.0) return 0.0;
+    return smoothstep(frame.ambientSky.w, frame.ambientGround.w, distance(world, frame.eye.xyz));
+}
+vec3 fogged(vec3 color, vec3 world) {
+    if (frame.fogColor.w > 0.0) color = mix(color, frame.fogColor.rgb, smoothstep(0.0, 1.0, (frame.band.w - world.y) / frame.fogColor.w));
+    return mix(color, frame.fogColor.rgb, farAway(world));
 }
 
 // Unit vector -> 0..1 squared (octahedral), leaving two channels for the rest.

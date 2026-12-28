@@ -63,6 +63,10 @@ struct Environment3D {
     // `fogDepth` further down (chasms, the foot of cliffs). 0 = no fog.
     float fogTop = 0.0f;
     float fogDepth = 0.0f;
+    // And into it with distance from the eye, for cameras that see far:
+    // from `farFogStart`, fully gone at `farFogEnd`. 0 = off.
+    float farFogStart = 0.0f;
+    float farFogEnd = 0.0f;
     // The sun's shadow map covers this far around the camera's target.
     float shadowRadius = 24.0f;
     float shadowStrength = 1.0f;  // 0 = no shadows

@@ -19,6 +19,6 @@ void main() {
     vec3 n = normalize(normal);
     vec3 albedo = toLinear(t.rgb * color.rgb);
     vec3 light = banded(directLight(world, n), gl_FragCoord.xy) + ambientLight(n);
-    outColor = vec4(fogged(albedo * light + toLinear(emissive.rgb), world.y), 1.0);
-    outNormal = vec4(packNormal(n), emissive.a, 1.0);
+    outColor = vec4(fogged(albedo * light + toLinear(emissive.rgb), world), 1.0);
+    outNormal = vec4(packNormal(n), emissive.a * (1.0 - farAway(world)), 1.0);
 }
