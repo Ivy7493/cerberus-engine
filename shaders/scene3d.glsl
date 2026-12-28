@@ -13,6 +13,7 @@ layout(set = 1, binding = 0) uniform Frame {
     vec4 band;           // bands, softness, dither, fog top
     vec4 origin;         // xy = dither pattern origin (scene pixels), z = lights, w = 1 / shadow map size
     vec4 eye;            // xyz = where the camera stands
+    vec4 clearTo;        // xyz = what must stay in sight, w = how wide around it (0 = off)
     vec4 lightPos[MAX_LIGHTS];    // w = radius
     vec4 lightColor[MAX_LIGHTS];  // linear, intensity applied
 } frame;
@@ -77,6 +78,18 @@ float farAway(vec3 world) {
 vec3 fogged(vec3 color, vec3 world) {
     if (frame.fogColor.w > 0.0) color = mix(color, frame.fogColor.rgb, smoothstep(0.0, 1.0, (frame.band.w - world.y) / frame.fogColor.w));
     return mix(color, frame.fogColor.rgb, farAway(world));
+}
+
+// 0..1 of a surface kept: what stands between the eye and `clearTo`, or right
+// against the lens, dissolves.
+float inTheWay(vec3 world) {
+    if (frame.clearTo.w <= 0.0) return 1.0;
+    vec3 line = frame.clearTo.xyz - frame.eye.xyz, p = world - frame.eye.xyz;
+    float len = max(length(line), 1e-3), t = dot(p, line) / len;
+    float lens = smoothstep(0.6, 1.3, length(p));
+    if (t > len) return lens;
+    float wide = frame.clearTo.w * max(t / len, 0.15), off = length(p - line * (t / len));
+    return min(lens, max(smoothstep(0.65, 1.0, off / wide), smoothstep(len - 1.1, len - 0.7, t)));
 }
 
 // Unit vector -> 0..1 squared (octahedral), leaving two channels for the rest.

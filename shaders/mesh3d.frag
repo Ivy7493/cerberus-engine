@@ -15,7 +15,7 @@ layout(location = 1) out vec4 outNormal;  // octahedral normal, outline, coverag
 
 void main() {
     vec4 t = texture(tex, uv);
-    if (t.a < 0.5 || color.a < bayer(gl_FragCoord.xy)) discard;
+    if (t.a < 0.5 || color.a * inTheWay(world) < bayer(gl_FragCoord.xy)) discard;
     vec3 n = normalize(normal);
     vec3 albedo = toLinear(t.rgb * color.rgb);
     vec3 light = banded(directLight(world, n), gl_FragCoord.xy) + ambientLight(n);

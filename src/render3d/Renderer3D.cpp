@@ -47,7 +47,7 @@ constexpr uint32_t kShadowSize = 2048;
 struct FrameUniforms {
     glm::mat4 viewProj;
     glm::mat4 shadowViewProj;
-    glm::vec4 sunDir, sunColor, ambientSky, ambientGround, fogColor, band, origin, eye;
+    glm::vec4 sunDir, sunColor, ambientSky, ambientGround, fogColor, band, origin, eye, clearTo;
     glm::vec4 lightPos[Renderer3D::kMaxLights];
     glm::vec4 lightColor[Renderer3D::kMaxLights];
 };
@@ -679,6 +679,7 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     u.ambientSky = glm::vec4(toLinear(env.ambientSky), env.farFogStart);
     u.ambientGround = glm::vec4(toLinear(env.ambientGround), env.farFogEnd);
     u.eye = glm::vec4(m_drawCamera.eye(), 0.0f);
+    u.clearTo = glm::vec4(env.clearTo, env.clearRadius);
     u.fogColor = glm::vec4(toLinear(env.background), env.fogDepth);
     u.band = {float(m_style.lightBands), m_style.bandSoftness, m_style.bandDither, env.fogTop};
     u.origin = {m_ditherOrigin, float(m_lights.size()), 1.0f / float(kShadowSize)};

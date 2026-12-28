@@ -67,6 +67,9 @@ struct Environment3D {
     // from `farFogStart`, fully gone at `farFogEnd`. 0 = off.
     float farFogStart = 0.0f;
     float farFogEnd = 0.0f;
+    // What stands between the eye and this spot dissolves, this wide around it. 0 = off.
+    glm::vec3 clearTo{0.0f};
+    float clearRadius = 0.0f;
     // The sun's shadow map covers this far around the camera's target.
     float shadowRadius = 24.0f;
     float shadowStrength = 1.0f;  // 0 = no shadows
