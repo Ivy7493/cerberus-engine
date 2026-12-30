@@ -39,10 +39,14 @@ const uint32_t kStyleFrag[] =
 const uint32_t kBloomFrag[] =
 #include "bloom.frag.inc"
     ;
+const uint32_t kOcclusionFrag[] =
+#include "occlusion.frag.inc"
+    ;
 
-constexpr VkFormat kColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // linear light
-constexpr VkFormat kNormalFormat = VK_FORMAT_R8G8B8A8_UNORM;      // octahedral normal, outline, coverage
+constexpr VkFormat kColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // linear light; alpha: how much of it is ambient
+constexpr VkFormat kNormalFormat = VK_FORMAT_R8G8B8A8_UNORM;      // octahedral normal, outline, how solid
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+constexpr VkFormat kOcclusionFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // how shut in, view depth
 constexpr VkFormat kStyledFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t kShadowSize = 2048;
 
@@ -274,6 +278,7 @@ Renderer3D::~Renderer3D() {
     vkDestroyPipeline(dev, m_meshPipeline, nullptr);
     vkDestroyPipeline(dev, m_shadowPipeline, nullptr);
     vkDestroyPipeline(dev, m_stylePipeline, nullptr);
+    vkDestroyPipeline(dev, m_occlusionPipeline, nullptr);
     vkDestroyPipeline(dev, m_bloomPipeline, nullptr);
     vkDestroyPipeline(dev, m_bloomAddPipeline, nullptr);
     for (VkPipeline p : m_scene2DPipelines) vkDestroyPipeline(dev, p, nullptr);
@@ -289,6 +294,7 @@ Renderer3D::~Renderer3D() {
     vkDestroyRenderPass(dev, m_shadowPass, nullptr);
     vkDestroyRenderPass(dev, m_scenePass, nullptr);
     vkDestroyRenderPass(dev, m_stylePass, nullptr);
+    vkDestroyRenderPass(dev, m_occlusionPass, nullptr);
     vkDestroyRenderPass(dev, m_bloomPass, nullptr);
     vkDestroyRenderPass(dev, m_bloomAddPass, nullptr);
 }
@@ -300,6 +306,7 @@ void Renderer3D::createPasses() {
     m_shadowPass = buildPass(dev, {attachment(kDepthFormat, readDepth)}, 0, true);
     m_scenePass = buildPass(dev, {attachment(kColorFormat, read), attachment(kNormalFormat, read), attachment(kDepthFormat, readDepth)}, 2, true);
     m_stylePass = buildPass(dev, {attachment(kStyledFormat, read)}, 1, false);
+    m_occlusionPass = buildPass(dev, {attachment(kOcclusionFormat, read)}, 1, false);
     m_bloomPass = buildPass(dev, {attachment(kColorFormat, read)}, 1, false);
     m_bloomAddPass = buildPass(dev, {attachment(kColorFormat, read, true)}, 1, false);
 }
@@ -321,7 +328,8 @@ void Renderer3D::createLayouts() {
     m_styleLayout = setLayout({{0, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                {1, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                {2, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                               {3, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
+                               {3, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                               {4, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
 
     auto pipelineLayout = [&](const std::vector<VkDescriptorSetLayout>& sets, VkPushConstantRange push) {
         VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -338,7 +346,7 @@ void Renderer3D::createLayouts() {
     m_bloomLayout = pipelineLayout({m_r2d.textureSetLayout()}, {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BloomPush)});
 
     VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Renderer2D::kFramesInFlight},
-                                    {image, Renderer2D::kFramesInFlight + 4 + kMaxBloomLevels + 1}};
+                                    {image, Renderer2D::kFramesInFlight + 5 + kMaxBloomLevels + 1}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = Renderer2D::kFramesInFlight + 1 + kMaxBloomLevels + 1;
     pool.poolSizeCount = 2;
@@ -424,7 +432,10 @@ void Renderer3D::createPipelines() {
     add.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     modulate.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
     modulate.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR;
-    flat.blends = {over, over};
+    // What's painted over a surface hides its ambient light too, so occlusion doesn't dim a glow or a mark on the ground.
+    VkPipelineColorBlendAttachmentState paint = over;
+    paint.dstAlphaBlendFactor = add.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    flat.blends = {paint, over};
     m_scene2DPipelines[size_t(BlendMode::Alpha)] = buildPipeline(dev, flat);
     flat.blends = {add, keep};
     m_scene2DPipelines[size_t(BlendMode::Additive)] = buildPipeline(dev, flat);
@@ -439,12 +450,18 @@ void Renderer3D::createPipelines() {
     style.blends = {opaque()};
     m_stylePipeline = buildPipeline(dev, style);
 
+    PipelineDesc occlusion = style;
+    occlusion.pass = m_occlusionPass;
+    occlusion.frag = kOcclusionFrag, occlusion.fragSize = sizeof kOcclusionFrag;
+    m_occlusionPipeline = buildPipeline(dev, occlusion);
+
     PipelineDesc bloom = style;
     bloom.pass = m_bloomPass;
     bloom.layout = m_bloomLayout;
     bloom.frag = kBloomFrag, bloom.fragSize = sizeof kBloomFrag;
     m_bloomPipeline = buildPipeline(dev, bloom);
     bloom.pass = m_bloomAddPass;
+    add.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     bloom.blends = {add};
     m_bloomAddPipeline = buildPipeline(dev, bloom);
 }
@@ -501,8 +518,9 @@ void Renderer3D::destroyTargets() {
     VkDevice dev = m_context.device();
     if (m_sceneFramebuffer) vkDestroyFramebuffer(dev, m_sceneFramebuffer, nullptr);
     if (m_styleFramebuffer) vkDestroyFramebuffer(dev, m_styleFramebuffer, nullptr);
-    m_sceneFramebuffer = m_styleFramebuffer = VK_NULL_HANDLE;
-    for (Target* t : {&m_color, &m_normal, &m_depth, &m_styled}) destroyTarget(*t);
+    if (m_occlusionFramebuffer) vkDestroyFramebuffer(dev, m_occlusionFramebuffer, nullptr);
+    m_sceneFramebuffer = m_styleFramebuffer = m_occlusionFramebuffer = VK_NULL_HANDLE;
+    for (Target* t : {&m_color, &m_normal, &m_depth, &m_styled, &m_occlusion}) destroyTarget(*t);
     for (BloomLevel& l : m_bloom) {
         if (l.framebuffer) vkDestroyFramebuffer(dev, l.framebuffer, nullptr);
         l.framebuffer = VK_NULL_HANDLE;
@@ -552,12 +570,19 @@ void Renderer3D::createTargets(uint32_t width, uint32_t height) {
             point(l.set, 0, {{m_linear, l.target.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
         }
     }
+    if (m_wantOcclusion) {
+        m_occlusionScale = std::max(1, int(std::lround(float(height) / 540.0f)));  // soft and broad: no need for every pixel
+        m_occlusionExtent = {(width + uint32_t(m_occlusionScale) - 1) / uint32_t(m_occlusionScale), (height + uint32_t(m_occlusionScale) - 1) / uint32_t(m_occlusionScale)};
+        make(m_occlusion, kOcclusionFormat, false, m_occlusionExtent);
+        m_occlusionFramebuffer = buildFramebuffer(dev, m_occlusionPass, {m_occlusion.view}, m_occlusionExtent);
+    }
     // What isn't on is never read, but something has to be bound.
     VkImageView none = m_r2d.m_textures[Renderer2D::kWhite].res.view;
     point(m_styleSet, 0, {{m_nearest, m_color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                        {m_nearest, m_normal.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                        {m_nearest, m_depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-                          {m_linear, m_bloomLevels ? m_bloom[0].target.view : none, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
+                          {m_linear, m_bloomLevels ? m_bloom[0].target.view : none, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                          {m_nearest, m_wantOcclusion ? m_occlusion.view : none, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
     m_output = m_r2d.setExternalTexture(m_output, m_styled.view, m_nearest, width, height);
 }
 
@@ -635,9 +660,10 @@ void Renderer3D::begin(const Camera3D& camera, const Environment3D& environment,
     // A few pixels to spare around the screen, for the sub-pixel shift below.
     int margin = m_pixel > 1 ? 4 : 0;
     auto w = uint32_t(int(std::ceil(screen.x / float(m_pixel))) + margin), h = uint32_t(int(std::ceil(screen.y / float(m_pixel))) + margin);
-    const bool bloom = style.bloom > 0.0f && !m_wantBloom;
-    m_wantBloom |= bloom;  // (made once, then kept: turning it on and off costs nothing more)
-    if (w != m_extent.width || h != m_extent.height || bloom) createTargets(w, h);
+    // (Made once, then kept: turning them on and off costs nothing more.)
+    const bool bloom = style.bloom > 0.0f && !m_wantBloom, occlusion = style.occlusion > 0.0f && !m_wantOcclusion;
+    m_wantBloom |= bloom, m_wantOcclusion |= occlusion;
+    if (w != m_extent.width || h != m_extent.height || bloom || occlusion) createTargets(w, h);
     m_viewport = glm::vec2(w, h) * float(m_pixel);
 
     m_ditherOrigin = {0.0f, 0.0f};
@@ -745,7 +771,7 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     u.sunColor = glm::vec4(toLinear(env.sunColor) * env.sunIntensity, shadows ? env.shadowStrength : 0.0f);
     u.ambientSky = glm::vec4(toLinear(env.ambientSky), env.farFogStart);
     u.ambientGround = glm::vec4(toLinear(env.ambientGround), env.farFogEnd);
-    u.eye = glm::vec4(m_drawCamera.eye(), 0.0f);
+    u.eye = glm::vec4(m_drawCamera.eye(), m_style.occlusion > 0.0f ? 1.0f : 0.0f);
     u.clearTo = glm::vec4(env.clearTo, env.clearRadius);
     u.toward = glm::vec4(-m_drawCamera.forward(), m_drawCamera.orthographic() ? 1.0f : 0.0f);
     u.rim = glm::vec4(toLinear(env.rimColor) * env.rimIntensity, env.rimIntensity > 0.0f ? std::clamp(env.rimWidth, 0.0f, 1.0f) : 0.0f);
@@ -795,24 +821,31 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
 
     if (m_style.bloom > 0.0f) recordBloom(cmd);
 
-    beginPass(cmd, m_stylePass, m_styleFramebuffer, m_extent, {{.color = {{0, 0, 0, 1}}}});
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_stylePipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_stylePipelineLayout, 0, 1, &m_styleSet, 0, nullptr);
     const Camera3D& cam = m_drawCamera;
     StylePush sp{};
-    sp.right = glm::vec4(cam.right(), 0.0f);
+    sp.right = glm::vec4(cam.right(), std::clamp(m_style.occlusion, 0.0f, 1.0f));
     sp.up = glm::vec4(cam.up(), 0.0f);
     sp.toward = glm::vec4(-cam.forward(), 0.0f);
     float unit = cam.orthographic() ? float(m_pixel) / cam.pixelsPerUnit : 2.0f * std::tan(cam.fovY * 0.5f) / float(m_extent.height);
     sp.depth = {cam.orthographic() ? cam.farPlane : cam.nearPlane, cam.farPlane, cam.orthographic() ? 1.0f : 0.0f, unit};
+    auto fullscreen = [&](VkRenderPass pass, VkFramebuffer to, VkExtent2D extent, VkPipeline pipeline) {
+        beginPass(cmd, pass, to, extent, {{.color = {{0, 0, 0, 1}}}});
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_stylePipelineLayout, 0, 1, &m_styleSet, 0, nullptr);
+        vkCmdPushConstants(cmd, m_stylePipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof sp, &sp);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+    };
+    if (m_style.occlusion > 0.0f) {
+        sp.look = {std::max(m_style.occlusionRadius, 0.01f), float(m_occlusionScale), 0.0f, 0.0f};
+        fullscreen(m_occlusionPass, m_occlusionFramebuffer, m_occlusionExtent, m_occlusionPipeline);
+    }
     sp.look = {m_style.outline, m_style.crease, float(m_style.colorLevels), m_style.saturation};
     // At full resolution a one-pixel line would vanish; keep it ~1/500 of the height.
     sp.origin = {m_ditherOrigin, std::max(1.0f, std::round(float(m_extent.height) / 540.0f)), 0.0f};
     sp.grade = {m_style.tint, m_style.contrast};
     sp.lift = {m_style.lift, std::max(m_style.bloom, 0.0f)};
-    vkCmdPushConstants(cmd, m_stylePipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof sp, &sp);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
+    fullscreen(m_stylePass, m_styleFramebuffer, m_extent, m_stylePipeline);
 
     m_stats.instances = uint32_t(m_items.size());
     m_stats.lights = uint32_t(m_lights.size());

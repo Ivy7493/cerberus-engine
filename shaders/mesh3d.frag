@@ -12,15 +12,17 @@ layout(location = 4) flat in vec4 emissive;
 layout(location = 5) flat in float rim;
 
 layout(location = 0) out vec4 outColor;
-layout(location = 1) out vec4 outNormal;  // octahedral normal, outline, coverage
+layout(location = 1) out vec4 outNormal;  // octahedral normal, outline, how solid
 
 void main() {
     vec4 t = texture(tex, uv);
-    if (t.a < 0.5 || color.a * inTheWay(world) < bayer(gl_FragCoord.xy)) discard;
+    float solid = color.a * inTheWay(world);
+    if (t.a < 0.5 || solid < bayer(gl_FragCoord.xy)) discard;
     vec3 n = normalize(normal);
     vec3 albedo = toLinear(t.rgb * color.rgb);
-    vec3 light = banded(directLight(world, n), gl_FragCoord.xy) + ambientLight(n);
+    vec3 ambient = ambientLight(n), light = banded(directLight(world, n), gl_FragCoord.xy) + ambient;
     vec3 c = albedo * light + toLinear(emissive.rgb) + rimLight(world, n, albedo, rim, gl_FragCoord.xy);
-    outColor = vec4(fogged(c, world), 1.0);
-    outNormal = vec4(packNormal(n), emissive.a * (1.0 - farAway(world)), 1.0);
+    c = fogged(c, world);
+    outColor = vec4(c, ambientShare(albedo * ambient, c, world));
+    outNormal = vec4(packNormal(n), emissive.a * (1.0 - farAway(world)), min(solid, 1.0));
 }

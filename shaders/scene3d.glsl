@@ -12,7 +12,7 @@ layout(set = 1, binding = 0) uniform Frame {
     vec4 fogColor;       // linear; w = depth (0 = off)
     vec4 band;           // bands, softness, dither, fog top
     vec4 origin;         // xy = dither pattern origin (scene pixels), z = lights, w = 1 / shadow map size
-    vec4 eye;            // xyz = where the camera stands
+    vec4 eye;            // xyz = where the camera stands, w = 1 if there's ambient occlusion
     vec4 clearTo;        // xyz = what must stay in sight, w = how wide around it (0 = off)
     vec4 toward;         // xyz = toward the viewer, if orthographic (w = 1)
     vec4 rim;            // linear, intensity applied; w = how far in from the edge it reaches
@@ -90,6 +90,15 @@ float farAway(vec3 world) {
 vec3 fogged(vec3 color, vec3 world) {
     if (frame.fogColor.w > 0.0) color = mix(color, frame.fogColor.rgb, smoothstep(0.0, 1.0, (frame.band.w - world.y) / frame.fogColor.w));
     return mix(color, frame.fogColor.rgb, farAway(world));
+}
+
+// How much of a pixel's light is ambient: what occlusion may take from it.
+float ambientShare(vec3 ambient, vec3 all, vec3 world) {
+    if (frame.eye.w <= 0.0) return 0.0;
+    const vec3 eyes = vec3(0.2126, 0.7152, 0.0722);
+    float clear = 1.0 - farAway(world);
+    if (frame.fogColor.w > 0.0) clear *= 1.0 - smoothstep(0.0, 1.0, (frame.band.w - world.y) / frame.fogColor.w);
+    return clamp(dot(ambient, eyes) * clear / max(dot(all, eyes), 1e-5), 0.0, 1.0);
 }
 
 // 0..1 of a surface kept: what stands between the eye and `clearTo`, or right

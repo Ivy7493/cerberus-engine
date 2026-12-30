@@ -3,7 +3,7 @@
 //   zig build scene3d-demo                                  # 1 pixel art, 2 cel, 3 smooth, P perspective,
 //                                                           # Q/E turn, WASD move, wheel zoom, Esc quits
 //   zig build scene3d-demo -- --style cel --screenshot out.png
-//   zig build scene3d-demo -- --with grade,rim,bloom           # the optional lighting, any of it (F1.. toggle)
+//   zig build scene3d-demo -- --with grade,rim,bloom,occlusion  # the optional lighting, any of it (F1-F4 toggle)
 #include "eng/platform/Input.h"
 #include "eng/platform/Window.h"
 #include "eng/render/Renderer2D.h"
@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     };
     eng::Style3D style = styleOf(styleName);
     // What a game may turn on besides (all off by default).
-    static const char* const kExtras[] = {"grade", "rim", "bloom"};
+    static const char* const kExtras[] = {"grade", "rim", "bloom", "occlusion"};
     bool extra[std::size(kExtras)]{};
     for (size_t i = 0; i < std::size(kExtras); ++i) extra[i] = with.find(kExtras[i]) != std::string::npos;
 
@@ -168,6 +168,7 @@ int main(int argc, char** argv) {
         if (extra[0]) look.tint = {1.04f, 1.0f, 0.95f}, look.contrast = 1.12f, look.lift = {0.02f, 0.015f, 0.05f};
         if (extra[1]) air.rimColor = {0.75f, 0.85f, 1.0f}, air.rimIntensity = 0.8f;
         if (extra[2]) look.bloom = 0.5f, look.glowBoost = 4.0f;
+        if (extra[3]) look.occlusion = 0.8f;
         r3d.begin(cam, air, look);
         r3d.draw(groundMesh, I);
         for (vec3 p : {vec3(-4, 0, -4), vec3(1, 0, -4), vec3(-4, 0, 1)}) r3d.draw(pillar, place(p));

@@ -117,6 +117,7 @@ const shaders = [_][]const u8{
     "shadow3d.vert",  "scene2d.vert",
     "scene2d.frag",   "fullscreen.vert",
     "style3d.frag",   "bloom.frag",
+    "occlusion.frag",
 };
 /// #included by the above: named so that editing one rebuilds them.
 const shader_includes = [_][]const u8{"scene3d.glsl"};

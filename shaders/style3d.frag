@@ -4,8 +4,9 @@ layout(set = 0, binding = 0) uniform sampler2D sceneColor;
 layout(set = 0, binding = 1) uniform sampler2D sceneNormal;
 layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 3) uniform sampler2D bloom;
+layout(set = 0, binding = 4) uniform sampler2D occlusion;  // how shut in, view depth
 layout(push_constant) uniform Push {
-    vec4 right;   // world-space camera axes
+    vec4 right;   // world-space camera axes; w = occlusion
     vec4 up;
     vec4 toward;  // toward the viewer
     vec4 depth;   // orthographic: range, 0. perspective: near, far. z = 1 if orthographic, w = scene pixel in world units (perspective: per unit of depth)
@@ -33,9 +34,29 @@ float bayer(ivec2 q) {
     return (float(v) + 0.5) / 16.0;
 }
 
+// The occlusion picture may be coarser: mix the four nearest, leaving out what
+// lies at another depth.
+float shutIn(ivec2 p, float z) {
+    ivec2 size = textureSize(occlusion, 0);
+    vec2 at = (vec2(p) + 0.5) / vec2(textureSize(sceneDepth, 0)) * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(at));
+    vec2 f = at - vec2(base);
+    float sum = 0.0, weights = 1e-4;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 o = ivec2(i & 1, i >> 1);
+        vec2 s = texelFetch(occlusion, clamp(base + o, ivec2(0), size - 1), 0).rg;
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) * max(1.0 - abs(s.g - z) / (0.05 * z + 0.1), 0.0);
+        sum += s.r * w;
+        weights += w;
+    }
+    return sum / weights;
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
-    vec3 c = texelFetch(sceneColor, p, 0).rgb;
+    vec4 lit = texelFetch(sceneColor, p, 0);  // a = how much of it is ambient light
+    vec3 c = lit.rgb;
+    if (pc.right.w > 0.0 && lit.a > 0.0) c *= 1.0 - shutIn(p, viewDepth(p)) * lit.a * pc.right.w;
     vec4 g = texelFetch(sceneNormal, p, 0);
 
     if (g.b > 0.0 && (pc.look.x > 0.0 || pc.look.y > 0.0)) {

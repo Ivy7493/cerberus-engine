@@ -39,6 +39,11 @@ struct Style3D {
     float bloomSpread = 0.7f;     // 0 = close about it, 1 = as much far off as near
     float glowBoost = 1.0f;       // while there's bloom, strong DrawParams3D::emissive is this many times brighter, to pass the threshold
 
+    // Ambient occlusion: corners, and the ground at the foot of things, get
+    // less ambient light. The sun, lamps and what glows aren't dimmed.
+    float occlusion = 0.0f;        // how much (0 = off, 1 = no ambient light left in the deepest corners)
+    float occlusionRadius = 0.7f;  // how far something shuts in what's beside it, world units
+
     static Style3D smooth() { return {}; }
     static Style3D cel() {
         Style3D s;
@@ -204,10 +209,12 @@ private:
     VulkanContext& m_context;
 
     VkRenderPass m_shadowPass = VK_NULL_HANDLE, m_scenePass = VK_NULL_HANDLE, m_stylePass = VK_NULL_HANDLE;
+    VkRenderPass m_occlusionPass = VK_NULL_HANDLE;
     VkRenderPass m_bloomPass = VK_NULL_HANDLE, m_bloomAddPass = VK_NULL_HANDLE;  // (the second keeps what's there)
     VkDescriptorSetLayout m_frameLayout = VK_NULL_HANDLE, m_styleLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_sceneLayout = VK_NULL_HANDLE, m_stylePipelineLayout = VK_NULL_HANDLE, m_bloomLayout = VK_NULL_HANDLE;
     VkPipeline m_meshPipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE, m_stylePipeline = VK_NULL_HANDLE;
+    VkPipeline m_occlusionPipeline = VK_NULL_HANDLE;
     VkPipeline m_bloomPipeline = VK_NULL_HANDLE, m_bloomAddPipeline = VK_NULL_HANDLE;
     std::array<VkPipeline, 3> m_scene2DPipelines{};  // by BlendMode
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
@@ -216,6 +223,11 @@ private:
     Target m_shadow;
     VkFramebuffer m_shadowFramebuffer = VK_NULL_HANDLE;
     Target m_color, m_normal, m_depth, m_styled;
+    Target m_occlusion;  // made the first time it's on, like bloom's
+    VkFramebuffer m_occlusionFramebuffer = VK_NULL_HANDLE;
+    VkExtent2D m_occlusionExtent{0, 0};
+    int m_occlusionScale = 1;  // scene pixels to one of its
+    bool m_wantOcclusion = false;
     VkFramebuffer m_sceneFramebuffer = VK_NULL_HANDLE, m_styleFramebuffer = VK_NULL_HANDLE;
     VkDescriptorSet m_styleSet = VK_NULL_HANDLE;
     // Bloom's targets, each half the one before; made the first time it's on.
