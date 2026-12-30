@@ -406,7 +406,6 @@ void beginPanel(Clay_ElementId id, const PanelOptions& o) {
         d.backgroundColor = color(o.color.r >= 0.0f ? o.color : ui.theme.panel);
         d.cornerRadius = radius(ui.px(ui.theme.radius * 2.0f));
     }
-    if (o.scroll) d.clip = ui.scrollY();
     // Anchored by the same point of the panel as of the screen (0.5 = centered).
     auto point = [](glm::vec2 a) {
         int col = a.x < 0.34f ? 0 : a.x < 0.67f ? 1 : 2, row = a.y < 0.34f ? 0 : a.y < 0.67f ? 1 : 2;
@@ -433,7 +432,9 @@ void beginPanel(Clay_ElementId id, const PanelOptions& o) {
     d.floating.attachPoints = {p, p};
     d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
     d.floating.pointerCaptureMode = o.capture ? CLAY_POINTER_CAPTURE_MODE_CAPTURE : CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
-    open(id, d);
+    Clay__OpenElementWithId(id);
+    if (o.scroll) d.clip = ui.scrollY();  // (it's about the open element, so not before)
+    Clay__ConfigureOpenElement(d);
 }
 
 void endPanel() { close(); }

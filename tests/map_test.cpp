@@ -348,6 +348,41 @@ static void testItemsInTheWorld() {
     CHECK(glm::distance(sunDirection({.sunTurn = 90000, .sunHeight = 0}), glm::vec3(1, 0, 0)) < 1e-6f);
 }
 
+static void testPaint() {
+    using eng::editor::MapDocument;
+    MapErrors errors;
+    MapDocument d;
+    CHECK(d.create(g_tmp / "painted", {{-1, -1}, 2, 2}, errors));
+    std::vector<ChunkCoord> redrawn;
+    d.chunksChanged = [&](const Terrain&, const std::vector<ChunkCoord>& c) { redrawn = c; };
+    auto stroke = [&](uint8_t surface, float radius, glm::vec2 from, glm::vec2 to) {
+        PaintStroke s;
+        s.begin(surface);
+        d.groundChanged(s.advance(d.terrain(), radius, from.x, from.y));
+        d.groundChanged(s.advance(d.terrain(), radius, to.x, to.y));
+        auto edit = std::make_shared<PaintEdit>(s.finish(d.terrain()));
+        d.history.push({"Paint", [&d, edit] { d.groundChanged(edit->undo(d.terrain())); }, [&d, edit] { d.groundChanged(edit->redo(d.terrain())); }, edit->bytes()});
+        return edit->tiles.size();
+    };
+    const uint64_t blank = d.terrain().hash();
+    CHECK(stroke(3, 0.5f, {-0.9f, 5.1f}, {-0.9f, 5.1f}) == 1 && d.terrain().paint(-1, 5) == 3);  // the smallest: one tile
+    CHECK(redrawn.size() == 2);  // its neighbour's edge has its colour too
+    CHECK(stroke(3, 0.5f, {-0.9f, 5.1f}, {-0.9f, 5.1f}) == 0);
+    const uint64_t one = d.terrain().hash();
+    CHECK(stroke(200, 1.5f, {-14.0f, -14.0f}, {14.0f, 14.0f}) > 60);  // fast: no gaps
+    for (int i = -14; i < 14; ++i) CHECK(d.terrain().paint(i, i) == 200);
+    stroke(7, 4.0f, {15.0f, 15.0f}, {40.0f, 40.0f});  // off the map's edge
+    const uint64_t all = d.terrain().hash();
+    CHECK(d.save(errors));
+    MapDocument again;
+    CHECK(again.open(g_tmp / "painted", errors) && again.terrain().hash() == all && again.terrain().paint(3, 3) == 200);
+    d.history.undo(), d.history.undo(), d.history.undo();
+    CHECK(d.terrain().hash() == one);
+    CHECK(d.history.undo() && d.terrain().hash() == blank);
+    while (d.history.redo()) {}
+    CHECK(d.terrain().hash() == all && errors.empty());
+}
+
 static void testItemsUndo() {
     using namespace eng::editor;
     MapErrors errors;
@@ -574,6 +609,7 @@ int main(int argc, char** argv) {
     testItemFiles(argv[1]);
     testItemsInTheWorld();
     testItemsUndo();
+    testPaint();
     testGround();
     testRays();
     testBrushesAndUndo();

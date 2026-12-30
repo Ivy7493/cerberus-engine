@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
 
 namespace eng::map {
@@ -66,6 +67,39 @@ private:
     double m_time = 0.0;
     std::map<ChunkCoord, Work> m_work;
     std::vector<float> m_near;
+};
+
+// The same for painting: whole tiles, which are painted or aren't.
+struct PaintEdit {
+    struct Change {
+        int x, z;  // tile
+        uint8_t before, after;
+    };
+    std::vector<Change> tiles;
+
+    bool empty() const { return tiles.empty(); }
+    size_t bytes() const { return sizeof(PaintEdit) + tiles.capacity() * sizeof(Change); }
+    PointRect undo(Terrain& terrain) const;
+    PointRect redo(Terrain& terrain) const;
+};
+
+class PaintStroke {
+public:
+    // Whether a brush here paints this tile: its middle is under the brush, or
+    // the brush's middle is on it (so the smallest paints one).
+    static bool covers(float radius, float x, float z, int tileX, int tileZ);
+
+    bool active() const { return m_active; }
+    void begin(uint8_t surface);
+    // Paints from where it last was to here. Returns the points to redraw.
+    PointRect advance(Terrain& terrain, float radius, float x, float z);
+    PaintEdit finish(const Terrain& terrain);
+
+private:
+    bool m_active = false, m_moved = false;
+    uint8_t m_surface = 0;
+    float m_x = 0.0f, m_z = 0.0f;
+    std::map<std::pair<int, int>, uint8_t> m_before;
 };
 
 }  // namespace eng::map

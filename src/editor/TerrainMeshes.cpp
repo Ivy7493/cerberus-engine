@@ -1,13 +1,14 @@
 #include "eng/editor/TerrainMeshes.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 
 namespace eng::editor {
 
 using namespace eng::map;
 
-void buildChunkMesh(const Terrain& t, ChunkCoord c, MeshData& out) {
+void buildChunkMesh(const Terrain& t, ChunkCoord c, const std::vector<Surface>& surfaces, MeshData& out) {
     out.clear();
     constexpr int kSide = kChunkPoints + 3;  // a point extra all round, for slopes
     const int x0 = c.x * kChunkPoints, z0 = c.z * kChunkPoints;
@@ -16,7 +17,20 @@ void buildChunkMesh(const Terrain& t, ChunkCoord c, MeshData& out) {
         for (int x = 0; x < kSide; ++x) h[size_t(z * kSide + x)] = float(t.height(x0 + x - 1, z0 + z - 1)) / kHeightUnits;
     auto at = [&](int x, int z) { return h[size_t((z + 1) * kSide + x + 1)]; };
 
-    const glm::vec3 grass{0.40f, 0.50f, 0.27f}, rock{0.47f, 0.43f, 0.39f};
+    const glm::vec3 rock{0.47f, 0.43f, 0.39f};
+    std::array<glm::vec4, 256> colors;  // a: how much of it turns to rock
+    glm::vec3 bare{0.40f, 0.50f, 0.27f};
+    for (const Surface& s : surfaces)
+        if (s.number == 0) bare = s.color;
+    colors.fill(glm::vec4(bare, 1.0f));
+    for (const Surface& s : surfaces)
+        if (s.number != 0) colors[s.number] = glm::vec4(s.color, 0.0f);
+    // Each tile's, and one more all round.
+    std::array<glm::vec4, size_t((kChunkTiles + 2) * (kChunkTiles + 2))> tiles;
+    for (int z = 0; z < kChunkTiles + 2; ++z)
+        for (int x = 0; x < kChunkTiles + 2; ++x)
+            tiles[size_t(z * (kChunkTiles + 2) + x)] = colors[t.paint(c.x * kChunkTiles + x - 1, c.z * kChunkTiles + z - 1)];
+    auto tile = [&](int x, int z) { return tiles[size_t((z + 1) * (kChunkTiles + 2) + x + 1)]; };
     out.vertices.reserve(size_t(kChunkTiles * kChunkTiles * 9));
     out.indices.reserve(size_t(kChunkTiles * kChunkTiles * 24));
     for (int tz = 0; tz < kChunkTiles; ++tz)
@@ -31,8 +45,11 @@ void buildChunkMesh(const Terrain& t, ChunkCoord c, MeshData& out) {
                     // (Across two points, which are half a tile apart each.)
                     v.normal = glm::normalize(glm::vec3(at(x - 1, z) - at(x + 1, z), 2.0f / kTilePoints, at(x, z - 1) - at(x, z + 1)));
                     v.uv = {float(i) / kTilePoints, float(j) / kTilePoints};
-                    float steep = glm::smoothstep(0.62f, 0.86f, v.normal.y);
-                    v.color = glm::u8vec4(glm::vec4(glm::mix(rock, grass, steep) * shade * 255.0f + 0.5f, 255.0f));
+                    // A tile's middle is all its own; its edges are shared.
+                    const int ox = i - 1, oz = j - 1;
+                    const glm::vec4 paint = (tile(tx, tz) + tile(tx + ox, tz) + tile(tx, tz + oz) + tile(tx + ox, tz + oz)) * 0.25f;
+                    const float steep = 1.0f - glm::smoothstep(0.62f, 0.86f, v.normal.y);
+                    v.color = glm::u8vec4(glm::vec4(glm::mix(glm::vec3(paint), rock, steep * paint.a) * shade * 255.0f + 0.5f, 255.0f));
                     out.vertices.push_back(v);
                 }
             constexpr uint32_t kRow = kTilePoints + 1;
@@ -79,7 +96,7 @@ void TerrainMeshes::update(const Terrain& terrain, float milliseconds) {
     size_t done = 0;
     while (done < m_waiting.size() && (done == 0 || spent < milliseconds)) {
         ChunkCoord c = m_waiting[done++];
-        buildChunkMesh(terrain, c, m_data);
+        buildChunkMesh(terrain, c, m_surfaces, m_data);
         MeshId& id = m_meshes[slot(c)];
         m_renderer.destroyMesh(id);
         id = m_renderer.createMesh(m_data);

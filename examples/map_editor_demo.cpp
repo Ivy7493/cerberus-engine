@@ -8,6 +8,8 @@
 //   ... -- --no-vsync                          # keeps going while hidden (scripted tests)
 #include "eng/editor/Editor.h"
 #include "eng/editor/ItemTool.h"
+#include "eng/editor/PaintTool.h"
+#include "eng/editor/SkyTool.h"
 #include "eng/editor/TerrainMeshes.h"
 #include "eng/editor/TerrainTool.h"
 #include "eng/platform/FrameLimiter.h"
@@ -110,6 +112,11 @@ editor::Game demoGame(eng::Renderer3D& r3d) {
         };
         game.kinds.push_back({s.name, s.label, s.category, draw, s.min, s.max, s.boxes});
     }
+    game.surfaces = {{0, "Grass", {0.40f, 0.50f, 0.27f}},
+                     {1, "Path", {0.60f, 0.49f, 0.33f}},
+                     {2, "Rock", {0.47f, 0.43f, 0.39f}},
+                     {3, "Sand", {0.80f, 0.72f, 0.50f}},
+                     {4, "Mud", {0.33f, 0.25f, 0.18f}}};
     game.environment.sunDirection = {0.65f, 0.6f, 0.3f};
     game.environment.sunIntensity = 1.15f;
     game.environment.background = {0.50f, 0.60f, 0.70f};
@@ -143,16 +150,20 @@ int run(int argc, char** argv) {
         return std::fprintf(stderr, "Can't find fonts/AdwaitaSans-Regular.ttf: keep the fonts folder next to the program.\n"), 1;
     ui.theme.font = r2d.loadFont(font);
 
-    editor::TerrainMeshes ground(r3d);
     options.game = demoGame(r3d);
     editor::Editor ed(std::move(options));
+    editor::TerrainMeshes ground(r3d, ed.game().surfaces);
     using Work = editor::ItemTool::Work;
     editor::TerrainTool sculpt;
+    editor::PaintTool paint(ed.game());
+    editor::SkyTool sky(ed.game());
     editor::ItemTool objects(ed.game(), Work::Objects), collision(ed.game(), Work::Collision), lights(ed.game(), Work::Lights);
     ed.addTool(sculpt);
+    ed.addTool(paint);
     ed.addTool(objects);
     ed.addTool(collision);
     ed.addTool(lights);
+    ed.addTool(sky);
     ed.document().opened = [&](const eng::map::Terrain& t) { ground.reset(t); };
     ed.document().chunksChanged = [&](const eng::map::Terrain&, const auto& chunks) { ground.touch(chunks); };
     if (!map.empty()) ed.open(map);

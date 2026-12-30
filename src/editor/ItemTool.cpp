@@ -1,6 +1,7 @@
 #include "eng/editor/ItemTool.h"
 
 #include "ScreenLines.h"
+#include "Sliders.h"
 #include "eng/platform/Input.h"
 #include "eng/ui/Ui.h"
 
@@ -59,15 +60,6 @@ std::string number(float v) {
     while (s.ends_with('0')) s.pop_back();
     if (s.ends_with('.')) s.pop_back();
     return s == "-0" ? "0" : s;
-}
-
-// Past the slider's end is fine in a file, and mustn't be pulled back in just by being shown.
-bool slider(Clay_ElementId id, const char* label, int& thousandth, float lo, float hi, const char* format) {
-    float v = thousandths(thousandth);
-    ui::text(label, {.small = true});
-    if (!ui::sliderFloat(id, "", v, std::min(lo, v), std::max(hi, v), format)) return false;
-    thousandth = toThousandths(v);
-    return true;
 }
 
 }  // namespace
@@ -601,11 +593,7 @@ void ItemTool::overlay(Renderer2D& r2d, const MapDocument& d, const Camera3D& ca
 
 void ItemTool::kindsPanel(ui::Context& ui) {
     const uint16_t gap = uint16_t(ui.px(6));
-    auto button = [&](Clay_ElementId id, const std::string& label, bool on, float width) {
-        ui::ButtonOptions o{.width = width, .small = true};
-        if (on) o.color = ui.theme.accent, o.textColor = {0.08f, 0.06f, 0.04f, 1.0f};
-        return ui::button(id, label, o);
-    };
+    auto button = [&](Clay_ElementId id, const std::string& label, bool on, float width) { return ui::button(id, label, choice(ui, on, width)); };
     if (m_work != Work::Objects) {
         const char* what = m_work == Work::Lights ? "New light" : "New blocker";
         if (button(CLAY_ID("item-new"), what, m_placing.has_value(), 158)) m_placing ? stopPlacing() : startPlacing("");
@@ -638,11 +626,8 @@ void ItemTool::panel(ui::Context& ui, MapDocument& d) {
     ui::checkbox(CLAY_ID("item-grid"), "Snap to a grid", d.snap.grid);
     if (d.snap.grid)
         CLAY(CLAY_ID("item-steps"), {.layout = {.childGap = gap, .childAlignment = {CLAY_ALIGN_X_LEFT, CLAY_ALIGN_Y_CENTER}}}) {
-            for (int i = 0; i < int(std::size(kSteps)); ++i) {
-                ui::ButtonOptions o{.width = 52, .small = true};
-                if (d.snap.step == kSteps[i]) o.color = ui.theme.accent, o.textColor = {0.08f, 0.06f, 0.04f, 1.0f};
-                if (ui::button(CLAY_IDI("item-step", i), kStepNames[i], o)) d.snap.step = kSteps[i];
-            }
+            for (int i = 0; i < int(std::size(kSteps)); ++i)
+                if (ui::button(CLAY_IDI("item-step", i), kStepNames[i], choice(ui, d.snap.step == kSteps[i], 52))) d.snap.step = kSteps[i];
             ui::text("tiles", {.small = true, .dim = true});
         }
     if (!m_placing) chosenPanel(ui, d);

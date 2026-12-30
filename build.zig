@@ -56,6 +56,8 @@ const eng_sources = [_][]const u8{
     "src/editor/History.cpp",
     "src/editor/ItemTool.cpp",
     "src/editor/MapDocument.cpp",
+    "src/editor/PaintTool.cpp",
+    "src/editor/SkyTool.cpp",
     "src/editor/TerrainMeshes.cpp",
     "src/editor/TerrainTool.cpp",
 };

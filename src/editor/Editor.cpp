@@ -1,5 +1,6 @@
 #include "eng/editor/Editor.h"
 
+#include "Sliders.h"
 #include "eng/platform/Input.h"
 #include "eng/render3d/Renderer3D.h"
 #include "eng/ui/Ui.h"
@@ -244,6 +245,9 @@ void Editor::update(ui::Context& ui, float seconds) {
 
 Environment3D Editor::environment() const {
     Environment3D e = m_document.sky() ? withSky(m_options.game.environment, *m_document.sky()) : m_options.game.environment;
+    // As seen by someone standing where you're looking: from the editor's own
+    // height the fog would hide the whole map.
+    if (e.farFogEnd > 0.0f) e.farFogStart += m_camera.distance, e.farFogEnd += m_camera.distance;
     e.shadowRadius = std::clamp(m_camera.distance * 1.2f, 20.0f, 160.0f);
     return e;
 }
@@ -290,14 +294,11 @@ void Editor::mainPanel(ui::Context& ui) {
     constexpr size_t kPerRow = 3;
     for (size_t row = 0; m_tools.size() > 1 && row < m_tools.size(); row += kPerRow)
         CLAY(CLAY_IDI("editor-tools", int(row)), {.layout = {.childGap = gap}}) {
-            for (size_t i = row; i < std::min(row + kPerRow, m_tools.size()); ++i) {
-                ui::ButtonOptions o{.width = 104, .small = true};
-                if (i == m_tool) o.color = ui.theme.accent, o.textColor = {0.08f, 0.06f, 0.04f, 1.0f};
-                if (ui::button(CLAY_IDI("editor-tool", int(i)), m_tools[i]->name(), o) && i != m_tool) {
+            for (size_t i = row; i < std::min(row + kPerRow, m_tools.size()); ++i)
+                if (ui::button(CLAY_IDI("editor-tool", int(i)), m_tools[i]->name(), choice(ui, i == m_tool, 104)) && i != m_tool) {
                     tool()->finish(m_document);
                     m_tool = i;
                 }
-            }
         }
     if (tool()) {
         CLAY(CLAY_ID("editor-rule"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(std::max(1.0f, ui.px(1)))}},

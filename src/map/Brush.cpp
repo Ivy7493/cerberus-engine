@@ -155,4 +155,73 @@ HeightEdit Stroke::finish(const Terrain& terrain) {
     return edit;
 }
 
+// ── Paint ───────────────────────────────────────────────────────────────────
+
+namespace {
+
+// The points of a tile and of its neighbours, whose colours run into its own.
+void addTile(PointRect& points, int x, int z) {
+    points.add(PointRect{(x - 1) * kTilePoints, (z - 1) * kTilePoints, (x + 2) * kTilePoints - 1, (z + 2) * kTilePoints - 1});
+}
+
+PointRect apply(Terrain& terrain, const PaintEdit& edit, bool after) {
+    PointRect changed;
+    for (const auto& c : edit.tiles) {
+        terrain.setPaint(c.x, c.z, after ? c.after : c.before);
+        addTile(changed, c.x, c.z);
+    }
+    return changed;
+}
+
+}  // namespace
+
+PointRect PaintEdit::undo(Terrain& terrain) const { return apply(terrain, *this, false); }
+PointRect PaintEdit::redo(Terrain& terrain) const { return apply(terrain, *this, true); }
+
+bool PaintStroke::covers(float radius, float x, float z, int tx, int tz) {
+    if (int(std::floor(x)) == tx && int(std::floor(z)) == tz) return true;
+    const float dx = float(tx) + 0.5f - x, dz = float(tz) + 0.5f - z;
+    return dx * dx + dz * dz < radius * radius;
+}
+
+void PaintStroke::begin(uint8_t surface) {
+    m_active = true;
+    m_moved = false;
+    m_surface = surface;
+    m_before.clear();
+}
+
+PointRect PaintStroke::advance(Terrain& terrain, float radius, float x, float z) {
+    PointRect changed;
+    if (!m_active) return changed;
+    if (!m_moved) m_x = x, m_z = z, m_moved = true;
+    const float dx = x - m_x, dz = z - m_z;
+    const int steps = std::clamp(int(std::ceil(std::sqrt(dx * dx + dz * dz) * 2.0f)), 1, 4096);  // every half tile
+    const int reach = int(std::ceil(radius)) + 1;
+    for (int i = 1; i <= steps; ++i) {
+        const float px = m_x + dx * float(i) / float(steps), pz = m_z + dz * float(i) / float(steps);
+        const int cx = int(std::floor(px)), cz = int(std::floor(pz));
+        for (int tz = cz - reach; tz <= cz + reach; ++tz)
+            for (int tx = cx - reach; tx <= cx + reach; ++tx) {
+                if (!covers(radius, px, pz, tx, tz) || !terrain.bounds().contains(chunkOfTile(tx, tz))) continue;
+                const uint8_t was = terrain.paint(tx, tz);
+                if (was == m_surface) continue;
+                m_before.try_emplace({tx, tz}, was);
+                terrain.setPaint(tx, tz, m_surface);
+                addTile(changed, tx, tz);
+            }
+    }
+    m_x = x, m_z = z;
+    return changed;
+}
+
+PaintEdit PaintStroke::finish(const Terrain& terrain) {
+    PaintEdit edit;
+    for (const auto& [tile, before] : m_before)
+        if (uint8_t now = terrain.paint(tile.first, tile.second); now != before) edit.tiles.push_back({tile.first, tile.second, before, now});
+    m_before.clear();
+    m_active = false;
+    return edit;
+}
+
 }  // namespace eng::map
