@@ -4,6 +4,7 @@
 //   zig build map-editor-demo -- maps/hollow     # straight into one
 //   zig build map-editor-demo -- --maps dir      # keep maps somewhere else
 //   ... -- maps/hollow --screenshot out.png      # draw it, save the picture, quit
+//   ... -- --no-vsync                          # keeps going while hidden (scripted tests)
 #include "eng/editor/Editor.h"
 #include "eng/editor/TerrainMeshes.h"
 #include "eng/editor/TerrainTool.h"
@@ -39,18 +40,20 @@ std::string findFont(const char* program) {
 
 int run(int argc, char** argv) {
     std::string screenshot;
+    bool vsync = true;
     fs::path map;
     editor::EditorOptions options;
     for (int i = 1; i < argc; ++i) {
         bool more = i + 1 < argc;
         if (more && !std::strcmp(argv[i], "--maps")) options.mapsFolder = argv[++i];
         else if (more && !std::strcmp(argv[i], "--screenshot")) screenshot = argv[++i];
+        else if (!std::strcmp(argv[i], "--no-vsync")) vsync = false;
         else if (argv[i][0] != '-') map = argv[i];
-        else return std::fprintf(stderr, "usage: map_editor_demo [map folder] [--maps folder] [--screenshot file.png]\n"), 2;
+        else return std::fprintf(stderr, "usage: map_editor_demo [map folder] [--maps folder] [--screenshot file.png] [--no-vsync]\n"), 2;
     }
 
     eng::Window window("Map editor", 1600, 900);
-    eng::Renderer2D r2d(window, {.appName = "map-editor-demo", .vsync = true});
+    eng::Renderer2D r2d(window, {.appName = "map-editor-demo", .vsync = vsync});
     eng::Renderer3D r3d(r2d);
     eng::Input input;
     eng::FrameLimiter limiter;
