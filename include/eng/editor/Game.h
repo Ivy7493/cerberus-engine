@@ -42,6 +42,7 @@ struct Surface {
 struct Game {
     std::vector<ObjectKind> kinds;
     std::vector<Surface> surfaces;
+    std::vector<Surface> tileKinds;  // what a tile is (its tag), if the game has kinds of them
     Environment3D environment;  // the light on maps that don't set their own
 
     const ObjectKind* kind(std::string_view name) const;

@@ -68,7 +68,7 @@ base none          the game's own ground under it, if it has one
 end
 ```
 
-**A chunk:** `heights`, 32 rows (north to south) of 32 whole numbers, in 1/64 tile: one every half tile. Then `tags` and `paint`, 16 rows of 16, one number (0 to 255) a tile. What they mean is up to the game: a paint number is a surface's `number`. There's no tool for tags yet.
+**A chunk:** `heights`, 32 rows (north to south) of 32 whole numbers, in 1/64 tile: one every half tile. Then `tags` and `paint`, 16 rows of 16, one number (0 to 255) a tile. What they mean is up to the game: a paint number is a surface's `number`. So is a tag, one of its `tileKinds` (`PaintTool` with `TileLayer::Tag` changes them).
 
 **objects.txt**
 

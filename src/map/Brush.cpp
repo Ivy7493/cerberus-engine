@@ -164,10 +164,13 @@ void addTile(PointRect& points, int x, int z) {
     points.add(PointRect{(x - 1) * kTilePoints, (z - 1) * kTilePoints, (x + 2) * kTilePoints - 1, (z + 2) * kTilePoints - 1});
 }
 
+uint8_t numberOf(const Terrain& t, TileLayer layer, int x, int z) { return layer == TileLayer::Paint ? t.paint(x, z) : t.tag(x, z); }
+void setNumber(Terrain& t, TileLayer layer, int x, int z, uint8_t n) { layer == TileLayer::Paint ? t.setPaint(x, z, n) : t.setTag(x, z, n); }
+
 PointRect apply(Terrain& terrain, const PaintEdit& edit, bool after) {
     PointRect changed;
     for (const auto& c : edit.tiles) {
-        terrain.setPaint(c.x, c.z, after ? c.after : c.before);
+        setNumber(terrain, edit.layer, c.x, c.z, after ? c.after : c.before);
         addTile(changed, c.x, c.z);
     }
     return changed;
@@ -184,10 +187,11 @@ bool PaintStroke::covers(float radius, float x, float z, int tx, int tz) {
     return dx * dx + dz * dz < radius * radius;
 }
 
-void PaintStroke::begin(uint8_t surface) {
+void PaintStroke::begin(uint8_t number, TileLayer layer) {
     m_active = true;
     m_moved = false;
-    m_surface = surface;
+    m_number = number;
+    m_layer = layer;
     m_before.clear();
 }
 
@@ -204,10 +208,10 @@ PointRect PaintStroke::advance(Terrain& terrain, float radius, float x, float z)
         for (int tz = cz - reach; tz <= cz + reach; ++tz)
             for (int tx = cx - reach; tx <= cx + reach; ++tx) {
                 if (!covers(radius, px, pz, tx, tz) || !terrain.bounds().contains(chunkOfTile(tx, tz))) continue;
-                const uint8_t was = terrain.paint(tx, tz);
-                if (was == m_surface) continue;
+                const uint8_t was = numberOf(terrain, m_layer, tx, tz);
+                if (was == m_number) continue;
                 m_before.try_emplace({tx, tz}, was);
-                terrain.setPaint(tx, tz, m_surface);
+                setNumber(terrain, m_layer, tx, tz, m_number);
                 addTile(changed, tx, tz);
             }
     }
@@ -217,8 +221,9 @@ PointRect PaintStroke::advance(Terrain& terrain, float radius, float x, float z)
 
 PaintEdit PaintStroke::finish(const Terrain& terrain) {
     PaintEdit edit;
+    edit.layer = m_layer;
     for (const auto& [tile, before] : m_before)
-        if (uint8_t now = terrain.paint(tile.first, tile.second); now != before) edit.tiles.push_back({tile.first, tile.second, before, now});
+        if (uint8_t now = numberOf(terrain, m_layer, tile.first, tile.second); now != before) edit.tiles.push_back({tile.first, tile.second, before, now});
     m_before.clear();
     m_active = false;
     return edit;

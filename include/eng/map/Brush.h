@@ -69,6 +69,9 @@ private:
     std::vector<float> m_near;
 };
 
+// Each tile has two numbers to paint with: what it looks like, and what it is.
+enum class TileLayer : uint8_t { Paint, Tag };
+
 // The same for painting: whole tiles, which are painted or aren't.
 struct PaintEdit {
     struct Change {
@@ -76,6 +79,7 @@ struct PaintEdit {
         uint8_t before, after;
     };
     std::vector<Change> tiles;
+    TileLayer layer = TileLayer::Paint;
 
     bool empty() const { return tiles.empty(); }
     size_t bytes() const { return sizeof(PaintEdit) + tiles.capacity() * sizeof(Change); }
@@ -90,14 +94,15 @@ public:
     static bool covers(float radius, float x, float z, int tileX, int tileZ);
 
     bool active() const { return m_active; }
-    void begin(uint8_t surface);
+    void begin(uint8_t number, TileLayer layer = TileLayer::Paint);
     // Paints from where it last was to here. Returns the points to redraw.
     PointRect advance(Terrain& terrain, float radius, float x, float z);
     PaintEdit finish(const Terrain& terrain);
 
 private:
     bool m_active = false, m_moved = false;
-    uint8_t m_surface = 0;
+    uint8_t m_number = 0;
+    TileLayer m_layer = TileLayer::Paint;
     float m_x = 0.0f, m_z = 0.0f;
     std::map<std::pair<int, int>, uint8_t> m_before;
 };

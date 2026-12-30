@@ -15,14 +15,14 @@ namespace eng::editor {
 using namespace eng::map;
 
 std::string PaintTool::label(uint8_t number) const {
-    for (const Surface& s : m_game.surfaces)
+    for (const Surface& s : choices())
         if (s.number == number) return s.label;
-    return "Surface " + std::to_string(number) + ", which this game doesn't have";
+    return (m_layer == TileLayer::Paint ? "Surface " : "Tile kind ") + std::to_string(number) + ", which this game doesn't have";
 }
 
 void PaintTool::update(const Frame& f) {
     const Input& in = f.input;
-    const size_t count = m_game.surfaces.size();
+    const size_t count = choices().size();
     if (f.keys) {
         for (int i = 0; i < 9 && size_t(i) < count; ++i)
             if (in.keyPressed(GLFW_KEY_1 + i) || in.keyPressed(GLFW_KEY_KP_1 + i)) m_surface = size_t(i);
@@ -38,11 +38,11 @@ void PaintTool::update(const Frame& f) {
     m_status.clear();
     if (m_cursor) {
         const int x = int(std::floor(m_cursor->x)), z = int(std::floor(m_cursor->z));
-        m_status = "Tile " + std::to_string(x) + ", " + std::to_string(z) + "     " + label(f.document.terrain().paint(x, z));
+        m_status = "Tile " + std::to_string(x) + ", " + std::to_string(z) + "     " + label(m_layer == TileLayer::Paint ? f.document.terrain().paint(x, z) : f.document.terrain().tag(x, z));
     }
 
     if (!count) return;
-    if (!m_stroke.active() && f.pointer && m_cursor && in.mousePressed(GLFW_MOUSE_BUTTON_LEFT)) m_stroke.begin(m_game.surfaces[m_surface].number);
+    if (!m_stroke.active() && f.pointer && m_cursor && in.mousePressed(GLFW_MOUSE_BUTTON_LEFT)) m_stroke.begin(choices()[m_surface].number, m_layer);
     if (!m_stroke.active()) return;
     if (!in.mouseDown(GLFW_MOUSE_BUTTON_LEFT)) return finish(f.document);
     f.document.groundChanged(m_stroke.advance(f.document.terrain(), m_radius, m_cursor->x, m_cursor->z));
@@ -52,15 +52,15 @@ void PaintTool::finish(MapDocument& d) {
     if (!m_stroke.active()) return;
     auto edit = std::make_shared<const PaintEdit>(m_stroke.finish(d.terrain()));
     if (edit->empty()) return;
-    d.history.push({"Paint", [&d, edit] { d.groundChanged(edit->undo(d.terrain())); }, [&d, edit] { d.groundChanged(edit->redo(d.terrain())); },
+    d.history.push({name(), [&d, edit] { d.groundChanged(edit->undo(d.terrain())); }, [&d, edit] { d.groundChanged(edit->redo(d.terrain())); },
                     edit->bytes()});
 }
 
 void PaintTool::overlay(Renderer2D& r2d, const MapDocument& d, const Camera3D& camera, glm::vec2 viewport) {
-    if (!m_cursor || m_game.surfaces.empty()) return;
+    if (!m_cursor || choices().empty()) return;
     ScreenLines lines(r2d, camera, viewport);
     const Terrain& t = d.terrain();
-    const glm::vec4 color(glm::mix(m_game.surfaces[m_surface].color, glm::vec3(1.0f), 0.45f), 1.0f);
+    const glm::vec4 color(glm::mix(choices()[m_surface].color, glm::vec3(1.0f), 0.45f), 1.0f);
     auto at = [&](float x, float z) { return glm::vec3(x, t.sampleHeight(x, z) + 0.03f, z); };
     // The edge of the tiles it would paint.
     const int reach = int(std::ceil(m_radius)) + 1, cx = int(std::floor(m_cursor->x)), cz = int(std::floor(m_cursor->z));
@@ -78,9 +78,9 @@ void PaintTool::overlay(Renderer2D& r2d, const MapDocument& d, const Camera3D& c
 }
 
 void PaintTool::panel(ui::Context& ui, MapDocument&) {
-    if (m_game.surfaces.empty()) return ui::text("This game has no surfaces to paint with.", {.small = true, .dim = true});
-    for (size_t i = 0; i < m_game.surfaces.size(); ++i) {
-        const Surface& s = m_game.surfaces[i];
+    if (choices().empty()) return ui::text(m_layer == TileLayer::Paint ? "This game has no surfaces to paint with." : "This game has no kinds of tile.", {.small = true, .dim = true});
+    for (size_t i = 0; i < choices().size(); ++i) {
+        const Surface& s = choices()[i];
         CLAY(CLAY_IDI("paint-row", int(i)), {.layout = {.childGap = uint16_t(ui.px(8)), .childAlignment = {CLAY_ALIGN_X_LEFT, CLAY_ALIGN_Y_CENTER}}}) {
             CLAY(CLAY_IDI("paint-patch", int(i)), {.layout = {.sizing = {CLAY_SIZING_FIXED(ui.px(26)), CLAY_SIZING_FIXED(ui.px(26))}},
                                                    .backgroundColor = ui::color(glm::vec4(s.color, 1.0f)),

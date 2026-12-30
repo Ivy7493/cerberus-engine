@@ -376,6 +376,14 @@ static void testPaint() {
     CHECK(d.save(errors));
     MapDocument again;
     CHECK(again.open(g_tmp / "painted", errors) && again.terrain().hash() == all && again.terrain().paint(3, 3) == 200);
+    // Tags go the same way, and leave the paint alone.
+    PaintStroke tags;
+    tags.begin(7, TileLayer::Tag);
+    tags.advance(again.terrain(), 0.5f, 3.5f, 3.5f);
+    const PaintEdit tagged = tags.finish(again.terrain());
+    CHECK(tagged.tiles.size() == 1 && again.terrain().tag(3, 3) == 7 && again.terrain().paint(3, 3) == 200);
+    tagged.undo(again.terrain());
+    CHECK(again.terrain().hash() == all);
     d.history.undo(), d.history.undo(), d.history.undo();
     CHECK(d.terrain().hash() == one);
     CHECK(d.history.undo() && d.terrain().hash() == blank);
