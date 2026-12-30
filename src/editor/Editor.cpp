@@ -38,17 +38,16 @@ bool ctrlDown(const Input& in) {
            in.keyDown(GLFW_KEY_RIGHT_SUPER);
 }
 
-// The key that types this letter: GLFW's codes are US positions, and Ctrl+Z
-// should be where the keyboard says Z.
-bool letterPressed(const Input& in, char letter) {
+// The letter pressed, as the keyboard says: GLFW's codes are US positions, and
+// Ctrl+Z should be where the keyboard has its Z. 0 = none.
+char letterPressed(const Input& in) {
     for (int key = GLFW_KEY_A; key <= GLFW_KEY_Z; ++key)
         if (in.keyPressed(key)) {
             const char* name = glfwGetKeyName(key, 0);
             char typed = name && name[0] && !name[1] ? name[0] : char(0);
-            bool latin = typed >= 'a' && typed <= 'z';
-            if (latin ? typed == letter : key == GLFW_KEY_A + (letter - 'a')) return true;
+            return typed >= 'a' && typed <= 'z' ? typed : char('a' + (key - GLFW_KEY_A));
         }
-    return false;
+    return 0;
 }
 
 // "My Map" -> "my-map": names stay the same on Windows and Linux.
@@ -156,14 +155,17 @@ void Editor::undo(bool redo) {
 
 // ── Each frame ──────────────────────────────────────────────────────────────
 
-void Editor::shortcuts(const Input& in) {
+char Editor::shortcuts(const Input& in) {
     if (in.keyPressed(GLFW_KEY_F1)) m_showKeys = !m_showKeys;
     if (in.keyPressed(GLFW_KEY_HOME)) wholeMap();
-    if (!ctrlDown(in) || (tool() && tool()->busy())) return;
+    if (!ctrlDown(in) || (tool() && tool()->busy())) return 0;
     bool shift = in.keyDown(GLFW_KEY_LEFT_SHIFT) || in.keyDown(GLFW_KEY_RIGHT_SHIFT);
-    if (letterPressed(in, 'z')) undo(shift);
-    else if (letterPressed(in, 'y')) undo(true);
-    else if (letterPressed(in, 's')) save();
+    const char letter = letterPressed(in);
+    if (letter == 'z') undo(shift);
+    else if (letter == 'y') undo(true);
+    else if (letter == 's') save();
+    else return letter;
+    return 0;
 }
 
 void Editor::wholeMap() {
@@ -230,24 +232,38 @@ void Editor::update(ui::Context& ui, float seconds) {
     const bool blocked = m_dialog != Dialog::None;
     const bool dragging = ui.wantsMouse() && in.mouseDown(GLFW_MOUSE_BUTTON_LEFT) && !(tool() && tool()->busy());  // a slider
     const bool pointer = !blocked && !dragging && !ui.isHovered(CLAY_ID("editor-main")) && !ui.isHovered(CLAY_ID("editor-keys"));
-    if (!blocked) shortcuts(in);
-    const bool keys = m_dialog == Dialog::None && !ctrlDown(in);
+    const char command = blocked || ui.wantsKeyboard() ? char(0) : shortcuts(in);
+    const bool keys = m_dialog == Dialog::None && !ctrlDown(in) && !ui.wantsKeyboard();
     moveCamera(in, viewport, seconds, pointer, keys);
-    if (m_dialog == Dialog::None && tool()) tool()->update({m_document, in, m_camera, viewport, seconds, pointer, keys});
+    if (m_dialog == Dialog::None && tool()) tool()->update({m_document, in, m_camera, viewport, seconds, pointer, keys, command});
 
     MapErrors errors;
     if (m_document.tick(seconds, tool() && tool()->busy(), errors)) say("Autosaved a spare copy (the map itself is still unsaved)");
     if (!errors.empty()) say("Autosave failed: " + errors[0].text());
 }
 
+Environment3D Editor::environment() const {
+    Environment3D e = m_document.sky() ? withSky(m_options.game.environment, *m_document.sky()) : m_options.game.environment;
+    e.shadowRadius = std::clamp(m_camera.distance * 1.2f, 20.0f, 160.0f);
+    return e;
+}
+
 void Editor::draw(Renderer3D& renderer) {
-    if (m_document.isOpen() && m_dialog == Dialog::None && tool()) tool()->draw(renderer, m_document, m_camera);
+    if (!m_document.isOpen()) return;
+    if (!m_unknown) {
+        MeshData box;
+        box.addBox(glm::translate(glm::mat4(1.0f), {0, 0.5f, 0}), glm::vec3(1.0f), {1.0f, 0.2f, 0.75f, 1.0f});
+        m_unknown = renderer.createMesh(box);
+    }
+    drawItems(renderer, m_document.items(), m_document.terrain(), m_options.game, m_unknown);
+    if (m_dialog == Dialog::None && tool()) tool()->draw(renderer, m_document, m_camera);
 }
 
 // ── Panels ──────────────────────────────────────────────────────────────────
 
 void Editor::panels(ui::Context& ui) {
     if (m_document.isOpen()) {
+        if (tool() && m_dialog == Dialog::None) tool()->overlay(ui.renderer(), m_document, m_camera, ui.renderer().screenSize());
         mainPanel(ui);
         if (m_showKeys) keysPanel(ui);
         statusBar(ui);
@@ -257,7 +273,7 @@ void Editor::panels(ui::Context& ui) {
 
 void Editor::mainPanel(ui::Context& ui) {
     const uint16_t gap = uint16_t(ui.px(6));
-    ui::beginPanel(CLAY_ID("editor-main"), {.width = 360, .anchor = {0, 0}, .offset = {12, 12}, .padX = 18, .padY = 16, .zIndex = 10});
+    ui::beginPanel(CLAY_ID("editor-main"), {.width = 360, .anchor = {0, 0}, .offset = {12, 12}, .padX = 18, .padY = 16, .zIndex = 10, .scroll = true});
     ui::text(m_document.name(), {.size = 28});
     if (m_document.unsaved()) ui::text("• Unsaved changes", {.small = true, .color = ui.theme.accent});
     else ui::text("All saved", {.small = true, .dim = true});
@@ -271,18 +287,22 @@ void Editor::mainPanel(ui::Context& ui) {
         if (ui::button(CLAY_ID("editor-redo"), "Redo", {.disabled = !m_document.history.canRedo(), .small = true})) undo(true);
         if (ui::button(CLAY_ID("editor-help"), m_showKeys ? "Hide keys" : "Show keys", {.small = true})) m_showKeys = !m_showKeys;
     }
-    if (m_tools.size() > 1)
-        CLAY(CLAY_ID("editor-tools"), {.layout = {.childGap = gap}}) {
-            for (size_t i = 0; i < m_tools.size(); ++i)
-                if (ui::button(CLAY_IDI("editor-tool", int(i)), m_tools[i]->name(), {.disabled = i == m_tool, .small = true})) {
+    constexpr size_t kPerRow = 3;
+    for (size_t row = 0; m_tools.size() > 1 && row < m_tools.size(); row += kPerRow)
+        CLAY(CLAY_IDI("editor-tools", int(row)), {.layout = {.childGap = gap}}) {
+            for (size_t i = row; i < std::min(row + kPerRow, m_tools.size()); ++i) {
+                ui::ButtonOptions o{.width = 104, .small = true};
+                if (i == m_tool) o.color = ui.theme.accent, o.textColor = {0.08f, 0.06f, 0.04f, 1.0f};
+                if (ui::button(CLAY_IDI("editor-tool", int(i)), m_tools[i]->name(), o) && i != m_tool) {
                     tool()->finish(m_document);
                     m_tool = i;
                 }
+            }
         }
     if (tool()) {
         CLAY(CLAY_ID("editor-rule"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(std::max(1.0f, ui.px(1)))}},
                                       .backgroundColor = ui::color(ui.theme.widgetHover)}) {}
-        tool()->panel(ui);
+        tool()->panel(ui, m_document);
     }
     ui::endPanel();
 }
@@ -311,7 +331,7 @@ void Editor::statusBar(ui::Context& ui) {
     s += where;
     if (s.empty()) return;
     ui::beginPanel(CLAY_ID("editor-status"), {.anchor = {0.5f, 1}, .offset = {0, -12}, .padX = 16, .padY = 7, .zIndex = 10, .capture = false});
-    ui::text(s, {.small = true});
+    ui::text(s, {.small = true, .wrap = CLAY_TEXT_WRAP_NONE});
     ui::endPanel();
 }
 

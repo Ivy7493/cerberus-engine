@@ -18,7 +18,7 @@ public:
     bool busy() const override { return m_stroke.active(); }
     void finish(MapDocument& document) override;
     void draw(Renderer3D& renderer, const MapDocument& document, const Camera3D& camera) override;
-    void panel(ui::Context& ui) override;
+    void panel(ui::Context& ui, MapDocument& document) override;
     std::vector<KeyHelp> keys() const override;
     std::string status() const override;
 

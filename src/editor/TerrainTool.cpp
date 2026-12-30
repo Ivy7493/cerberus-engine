@@ -115,7 +115,7 @@ void TerrainTool::draw(Renderer3D& r3d, const MapDocument& document, const Camer
     bar(middle, middle + glm::vec3(0, thick * 8.0f, 0), thick, 1.0f);
 }
 
-void TerrainTool::panel(ui::Context& ui) {
+void TerrainTool::panel(ui::Context& ui, MapDocument&) {
     const uint16_t gap = uint16_t(ui.px(6));
     for (int row = 0; row < 2; ++row)
         CLAY(CLAY_IDI("ground-tools", row), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .childGap = gap}}) {
