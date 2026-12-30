@@ -4,6 +4,7 @@
 // argument: tests/maps/hills, a map every system must read and write alike.
 #include "eng/editor/MapDocument.h"
 #include "eng/map/Brush.h"
+#include "eng/map/Items.h"
 #include "eng/map/MapFolder.h"
 #include "eng/map/Terrain.h"
 
@@ -17,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace fs = std::filesystem;
 using namespace eng::map;
@@ -59,7 +61,14 @@ static Terrain hills() {
     for (int i = 0; i < 16; ++i) t.setTag(i, 15 - i, uint8_t(i)), t.setPaint(-1 - i, i, uint8_t(255 - i));
     return t;
 }
+constexpr uint64_t kSolidBits = 0x2b6025b376ddee90ull;
 constexpr uint64_t kHillsHash = 0x01412d7aa3144df8ull;
+
+static Map asMap(Terrain t) {
+    Map m;
+    m.ground = std::move(t);
+    return m;
+}
 
 static bool same(const Terrain& a, const Terrain& b) {
     if (a.bounds() != b.bounds()) return false;
@@ -74,18 +83,19 @@ static bool same(const Terrain& a, const Terrain& b) {
 }
 
 static void testFiles(const fs::path& stored) {
-    Terrain t = hills(), back;
+    Map map = asMap(hills()), backMap;
+    Terrain &t = map.ground, &back = backMap.ground;
     MapFolder folder, other;
     MapErrors errors;
     CHECK(t.hash() == kHillsHash);
-    CHECK(folder.create(g_tmp / "hills", t, errors));
-    CHECK(folder.unsaved(t).empty());
+    CHECK(folder.create(g_tmp / "hills", map, errors));
+    CHECK(folder.unsaved(map).empty());
     CHECK(!fs::exists(g_tmp / "hills" / "chunk_x-1_z-1.txt"));  // blank
-    CHECK(other.load(g_tmp / "hills", back, errors));
+    CHECK(other.load(g_tmp / "hills", backMap, errors));
     CHECK(same(t, back) && back.hash() == kHillsHash);
 
     // The stored copy, whatever system it was written on, is what we write.
-    CHECK(other.load(stored, back, errors));
+    CHECK(other.load(stored, backMap, errors));
     CHECK(same(t, back) && back.hash() == kHillsHash);
     int files = 0;
     for (const auto& e : fs::directory_iterator(stored)) {
@@ -97,35 +107,35 @@ static void testFiles(const fs::path& stored) {
     CHECK(files == 4);
 
     // Loading and writing every chunk again gives the same bytes.
-    CHECK(MapFolder::writeSnapshot(g_tmp / "again", back, other.chunksOnDisk(), errors));
+    CHECK(MapFolder::writeSnapshot(g_tmp / "again", backMap, other.filesOnDisk(), errors));
     for (const auto& e : fs::directory_iterator(stored)) CHECK(read(e.path()) == read(g_tmp / "again" / e.path().filename()));
 
     // CRLF from git on Windows (and Notepad's mark): the same map, nothing
     // unsaved, and what's saved over it is LF again.
     fs::create_directories(g_tmp / "crlf");
     for (const auto& e : fs::directory_iterator(stored)) write(g_tmp / "crlf" / e.path().filename(), "\xEF\xBB\xBF" + crlf(read(e.path())));
-    CHECK(other.load(g_tmp / "crlf", back, errors));
-    CHECK(back.hash() == kHillsHash && other.unsaved(back).empty());
+    CHECK(other.load(g_tmp / "crlf", backMap, errors));
+    CHECK(back.hash() == kHillsHash && other.unsaved(backMap).empty());
     int was = back.offset(3, 3);
     back.setOffset(3, 3, was + 1);
     CHECK(back.hash() != kHillsHash);
-    CHECK((other.unsaved(back) == std::vector<ChunkCoord>{ChunkCoord{0, 0}}));
-    CHECK(other.save(back, errors) && other.unsaved(back).empty());  // renamed over the old file
+    CHECK((other.unsaved(backMap) == std::vector<std::string>{"chunk_x0_z0.txt"}));
+    CHECK(other.save(backMap, errors) && other.unsaved(backMap).empty());  // renamed over the old file
     CHECK(read(g_tmp / "crlf" / "chunk_x0_z0.txt").find('\r') == std::string::npos);
     CHECK(read(g_tmp / "crlf" / "chunk_x-1_z0.txt").find('\r') != std::string::npos);  // untouched
     back.setOffset(3, 3, was);
-    CHECK(other.save(back, errors));
+    CHECK(other.save(backMap, errors));
     CHECK(read(g_tmp / "crlf" / "chunk_x0_z0.txt") == read(stored / "chunk_x0_z0.txt"));
     for (const auto& e : fs::directory_iterator(g_tmp / "crlf")) CHECK(e.path().extension() == ".txt");  // no leftovers
     CHECK(errors.empty());
 
     // Not over something else, nor over what changed behind our back.
-    CHECK(!folder.create(stored, t, errors) && errors.size() == 1);
+    CHECK(!folder.create(stored, map, errors) && errors.size() == 1);
     errors.clear();
     std::string theirs = read(g_tmp / "crlf" / "chunk_x0_z0.txt") + "\n";
     write(g_tmp / "crlf" / "chunk_x0_z0.txt", theirs);
     back.setOffset(3, 3, 0);
-    CHECK(!other.save(back, errors) && errors.size() == 1);
+    CHECK(!other.save(backMap, errors) && errors.size() == 1);
     CHECK(read(g_tmp / "crlf" / "chunk_x0_z0.txt") == theirs);
 
     CHECK(mapNameProblem("low-water_2").empty());
@@ -139,12 +149,13 @@ static void refuses(const char* what, const fs::path& stored, const std::string&
     fs::create_directories(dir);
     for (const auto& e : fs::directory_iterator(stored)) fs::copy_file(e.path(), dir / e.path().filename());
     write(dir / name, text);
-    Terrain t({{0, 0}, 1, 1});
+    Map map = asMap(Terrain({{0, 0}, 1, 1}));
+    Terrain& t = map.ground;
     t.setOffset(1, 1, 7);
     uint64_t hash = t.hash();
     MapFolder folder;
     MapErrors errors;
-    bool ok = !folder.load(dir, t, errors) && errors.size() == 1 && errors[0].file == name && errors[0].line == line &&
+    bool ok = !folder.load(dir, map, errors) && errors.size() == 1 && errors[0].file == name && errors[0].line == line &&
               errors[0].message.find(says) != std::string::npos && t.hash() == hash && read(dir / name) == text;
     if (ok) return;
     std::fprintf(stderr, "FAIL broken file: %s: %s\n", what, errors.empty() ? "(no error)" : errors[0].text().c_str());
@@ -175,16 +186,213 @@ static void testBrokenFiles(const fs::path& stored) {
     refuses("outside", stored, "chunk_x9_z0.txt", replaced(good, "chunk 0 0", "chunk 9 0"), 0, "outside the map's size");
     refuses("capitals", stored, "Chunk_x-1_z-1.txt", good, 0, "should be called chunk_x-1_z-1.txt");
     refuses("odd name", stored, "chunk_x01_z0.txt", good, 0, "isn't a file this editor knows");
-    refuses("unknown file", stored, "objects.txt", "x", 0, "isn't a file this editor knows");
+    refuses("unknown file", stored, "notes.txt", "x", 0, "isn't a file this editor knows");
     refuses("map size", stored, "map.txt", replaced(info, "size 2 2", "size 0 2"), 3, "out of range");
     refuses("other ground", stored, "map.txt", replaced(info, "base none", "base delve"), 0, "\"delve\"");
     // Beside the map's files, anything that isn't .txt is left alone.
     write(g_tmp / "hills" / "readme.md", "notes");
-    Terrain t;
+    Map map;
     MapFolder folder;
     MapErrors errors;
-    CHECK(folder.load(g_tmp / "hills", t, errors));
-    CHECK(!folder.load(g_tmp / "nowhere", t, errors) && errors.size() == 1);
+    CHECK(folder.load(g_tmp / "hills", map, errors));
+    CHECK(!folder.load(g_tmp / "nowhere", map, errors) && errors.size() == 1);
+}
+
+// ── What stands on it ───────────────────────────────────────────────────────
+
+static Items someItems() {
+    Items items;
+    Item rock;
+    rock.kind = "rocks/big_rock-2";
+    rock.x = 1500, rock.z = -12345, rock.y = -1, rock.turn = 359999, rock.scale = 1250;
+    items[0x0123456789ab] = rock;
+    Item crate;
+    crate.kind = "gone-from-the-game", crate.followsGround = false, crate.y = 4050;
+    crate.boxes = {{{0, 500, 0}, {1000, 1000, 1000}, 0}, {{-250, 1500, 10}, {500, 1, 2500}, 45000}};
+    items[1] = crate;
+    crate.kind = "ghost", crate.boxes.emplace();  // nothing solid, on purpose
+    items[2] = crate;
+    Item wall;
+    wall.type = Item::Type::Blocker;
+    wall.x = 3000, wall.z = 4000, wall.size = {4000, 2500, 100}, wall.turn = 90000;
+    items[0xffffffffffff] = wall;
+    Item lamp;
+    lamp.type = Item::Type::Light;
+    lamp.y = 2200, lamp.color = {255, 0, 7}, lamp.reach = 8750, lamp.strength = 0;
+    items[0xa] = lamp;
+    return items;
+}
+
+static void testItemFiles(const fs::path& stored) {
+    const Items items = someItems();
+    Map map = asMap(hills()), back;
+    MapFolder folder, other;
+    MapErrors errors;
+    CHECK(folder.create(g_tmp / "items", map, errors));
+    CHECK(!fs::exists(g_tmp / "items" / "objects.txt") && !fs::exists(g_tmp / "items" / "sky.txt"));
+    map.items = items;
+    Sky sky;
+    sky.sunTurn = 12345, sky.fogEnd = 90500, sky.mistTop = -2500, sky.mistDepth = 4000, sky.sky = {1, 2, 3};
+    map.sky = sky;
+    CHECK((folder.unsaved(map) == std::vector<std::string>{"objects.txt", "sky.txt"}));
+    CHECK(folder.save(map, errors) && folder.unsaved(map).empty());
+    CHECK(other.load(g_tmp / "items", back, errors) && back.items == items && back.sky == sky && back.ground.hash() == kHillsHash);
+
+    // The stored copy is what we write, on every system.
+    fs::path old = stored.parent_path() / "items";
+    CHECK(other.load(old, back, errors) && back.items == items && back.sky == sky);
+    for (const char* name : {"objects.txt", "sky.txt"}) CHECK(read(old / name) == read(g_tmp / "items" / name));
+    const std::string text = read(old / "objects.txt");
+    write(g_tmp / "items" / "objects.txt", "\xEF\xBB\xBF" + crlf(text));
+    CHECK(other.load(g_tmp / "items", back, errors) && back.items == items && other.unsaved(back).empty());
+
+    // Taking everything off is saved too.
+    back.items.clear(), back.sky.reset();
+    CHECK(other.save(back, errors) && other.unsaved(back).empty());
+    CHECK(other.load(g_tmp / "items", back, errors) && back.items.empty() && !back.sky);
+    CHECK(errors.empty());
+    for (const MapError& e : errors) std::fprintf(stderr, "  %s\n", e.text().c_str());
+
+    // Two people's changes to different things: git's own three-way merge does
+    // it line by line, so one thing's lines must not depend on another's.
+    Items moved = items;
+    moved.erase(1);
+    moved[0xb] = items.at(0xa);
+    map.items = moved;
+    MapFolder::writeSnapshot(g_tmp / "moved", map, {"objects.txt"}, errors);
+    std::string less = read(g_tmp / "moved" / "objects.txt");
+    size_t at = text.find("object 000000000001\n"), to = text.find("object 000000000002\n");
+    size_t in = less.find("light 00000000000b\n"), out = less.find("object 0123456789ab\n");
+    CHECK(at < to && in < out && out != std::string::npos);
+    CHECK(text.substr(0, at) + text.substr(to) == less.substr(0, in) + less.substr(out));
+
+    const std::string name = "objects.txt";
+    refuses("a kind with a space", stored, name, replaced(text, "kind ghost", "kind big ghost"), 14, "expected \"kind\"");
+    refuses("a kind in capitals", stored, name, replaced(text, "kind ghost", "kind Ghost"), 14, "can't be a kind");
+    refuses("four decimals", stored, name, replaced(text, "height 4.05", "height 4.0501"), 6, "more than three decimals");
+    refuses("not a number", stored, name, replaced(text, "height 4.05", "height 4,05"), 6, "\"4,05\" isn't a number");
+    refuses("half a number", stored, name, replaced(text, "height 4.05", "height 4."), 6, "isn't a number");
+    refuses("far too big", stored, name, replaced(text, "height 4.05", "height 99999999999999999999"), 6, "out of range (-100000 to 100000)");
+    refuses("a whole turn", stored, name, replaced(text, "turn 359.999", "turn 360"), 32, "out of range (0 to 359.999)");
+    refuses("no box", stored, name, replaced(text, "boxes 2", "boxes 3"), 12, "expected \"box\" and 7 numbers");
+    refuses("a flat box", stored, name, replaced(text, "0.5 0.001 2.5", "0.5 0 2.5"), 11, "more than 0");
+    refuses("the same id", stored, name, replaced(text, "object 000000000002", "object 000000000001"), 13, "two things with the id 000000000001");
+    refuses("a short id", stored, name, replaced(text, "object 000000000002", "object 2"), 13, "isn't an id");
+    refuses("unknown thing", stored, name, replaced(text, "light 0", "sound 0"), 21, "expected \"object\"");
+    refuses("colour", stored, name, replaced(text, "color 255 0 7", "color 256 0 7"), 24, "out of range (0 to 255)");
+    refuses("cut off", stored, name, replaced(text, "\nend\n", "\n"), 0, "ends too early");
+    refuses("git's marks", stored, name, replaced(text, "object 000000000002", "=======\nobject 000000000002"), 13, "git");
+    refuses("sky", stored, "sky.txt", replaced(read(old / "sky.txt"), "fog 0 90.5", "fog 0"), 10, "\"fog\" and 2 numbers");
+}
+
+static void testItemsInTheWorld() {
+    // Angles: exact at the quarters, and near enough to the real thing between.
+    for (int turn = -720000; turn <= 720000; turn += 1237) {
+        SinCos t = sinCos(turn);
+        CHECK(std::abs(double(t.sin) - std::sin(turn * 3.14159265358979 / 180000)) < 1e-7 &&
+              std::abs(double(t.cos) - std::cos(turn * 3.14159265358979 / 180000)) < 1e-7);
+    }
+    CHECK(sinCos(90000).sin == 1.0f && sinCos(90000).cos == 0.0f && sinCos(180000).cos == -1.0f && sinCos(-90000).sin == -1.0f);
+
+    Terrain ground = hills();
+    Item item;
+    item.x = 3300, item.z = 5100, item.y = 250;
+    const float at = ground.sampleHeight(3.3f, 5.1f);
+    CHECK(itemPos(item, ground).y == at + 0.25f);
+    ground.setOffset(6, 10, ground.offset(6, 10) + 200);  // it rides on the ground...
+    CHECK(itemPos(item, ground).y > at + 0.25f);
+    item.followsGround = false;  // ...or doesn't
+    CHECK(itemPos(item, ground).y == 0.25f);
+    for (bool follows : {false, true}) {
+        item.followsGround = follows;
+        setItemPos(item, {-7.5f, 3.0f, 2.25f}, ground);
+        CHECK(glm::distance(itemPos(item, ground), glm::vec3(-7.5f, 3.0f, 2.25f)) < 0.002f && item.x == -7500);
+    }
+
+    // What's solid: a kind's own boxes, an item's instead of them, blockers; no lights, nothing for unknown kinds.
+    const std::vector<Box> rockBoxes{{{0, 1000, 500}, {2000, 2000, 1000}, 0}};
+    auto kinds = [&](std::string_view kind) { return kind == "rocks/big_rock-2" || kind == "ghost" ? &rockBoxes : nullptr; };
+    Items items = someItems();
+    std::vector<SolidBox> solid = solidBoxes(items, ground, kinds);
+    CHECK(solid.size() == 4 && solid[0].item == 1 && solid[1].item == 1 && solid[2].item == 0x0123456789ab && solid[3].item == 0xffffffffffff);
+    CHECK(solid[2].half == glm::vec3(1.25f, 1.25f, 0.625f));
+    items[1].boxes.reset();
+    CHECK(solidBoxes(items, ground, kinds).size() == 2 && solidBoxes(items, ground, {}).size() == 1);
+
+    // Turned a quarter left, what was ahead (+Z) is at +X.
+    Terrain flat({{-1, -1}, 2, 2});
+    Item rock = items[0x0123456789ab];
+    rock.x = 1000, rock.z = 2000, rock.y = 0, rock.turn = 90000, rock.scale = 2000;
+    SolidBox b = solidBox(rock, rockBoxes[0], flat);
+    CHECK(b.center == glm::vec3(2, 2, 2) && b.half == glm::vec3(2, 2, 1));
+    CHECK(b.contains({2.9f, 0.1f, 3.9f}) && !b.contains({3.9f, 0.1f, 2.0f}));
+    auto hit = b.raycast({10, 1, 2}, {-1, 0, 0});
+    CHECK(hit && std::abs(*hit - 7.0f) < 1e-5f && !b.raycast({10, 1, 2}, {1, 0, 0}) && !b.raycast({10, 5, 2}, {-1, 0, 0}));
+    CHECK(glm::distance(b.toLocal(b.toWorld({0.3f, 0.2f, -0.7f})), glm::vec3(0.3f, 0.2f, -0.7f)) < 1e-5f);
+
+    // The same bits on every machine and build.
+    uint64_t h = 14695981039346656037ull;
+    auto add = [&](float v) { h = (h ^ std::bit_cast<uint32_t>(v)) * 1099511628211ull; };
+    Terrain land = hills();
+    Item k = rock;
+    for (int i = 0; i < 500; ++i) {
+        k.x = (i * 7919) % 30000 - 15000, k.z = (i * 104729) % 30000 - 15000, k.turn = wrapTurn(i * 77777), k.scale = 100 + i * 13;
+        SolidBox s = solidBox(k, {{i, 2 * i, -3 * i}, {i + 1, 500, 700}, wrapTurn(i * 31337)}, land);
+        for (int a = 0; a < 3; ++a) add(s.center[a]), add(s.half[a]);
+        add(s.turn.sin), add(s.turn.cos);
+        glm::vec3 l = s.toLocal({1.7f, 2.9f, -0.3f});
+        for (int a = 0; a < 3; ++a) add(l[a]);
+    }
+    CHECK(h == kSolidBits);
+    if (h != kSolidBits) std::fprintf(stderr, "0x%016llxull\n", (unsigned long long)h);
+    CHECK(glm::distance(sunDirection({.sunTurn = 90000, .sunHeight = 0}), glm::vec3(1, 0, 0)) < 1e-6f);
+}
+
+static void testItemsUndo() {
+    using namespace eng::editor;
+    MapErrors errors;
+    MapDocument d({}, 10.0f);
+    CHECK(d.create(g_tmp / "placed", {{-1, -1}, 2, 2}, errors));
+    std::vector<Items> was{d.items()};
+    auto step = [&](const char* label, ItemsBefore before, auto change) {
+        change();
+        d.itemsChanged();
+        d.commitItems(label, before);
+        was.push_back(d.items());
+    };
+    Item rock;
+    rock.kind = "rock";
+    step("Place", {{5, std::nullopt}, {6, std::nullopt}}, [&] { d.items()[5] = rock, d.items()[6] = rock; });
+    step("Move", {{5, rock}, {6, rock}}, [&] { d.items()[5].x = 4000; });  // 6 is as it was
+    step("Boxes", {{6, rock}}, [&] { d.items()[6].boxes = {Box{}, Box{}}; });
+    step("Delete", {{5, d.items()[5]}}, [&] { d.items().erase(5); });
+    for (size_t i = was.size() - 1; i-- > 0;) CHECK(d.history.undo() && d.items() == was[i]);
+    CHECK(!d.history.undo());
+    d.tick(0.0f, false, errors);
+    CHECK(!d.unsaved());
+    for (size_t i = 1; i < was.size(); ++i) CHECK(d.history.redo() && d.items() == was[i]);
+    d.commitItems("Nothing", {{6, d.items()[6]}, {99, std::nullopt}});
+    Sky dusk;
+    dusk.sunHeight = 8000;
+    d.setSky(dusk);
+    d.commitSky("Sky", std::nullopt);
+    d.setSky(std::nullopt), d.commitSky("Usual sky", dusk);
+    CHECK(!d.sky() && d.history.undo()->label == "Usual sky" && d.sky() == dusk);
+    CHECK(d.history.undo()->label == "Sky" && !d.sky());
+    CHECK(d.history.undo()->label == "Delete" && d.items() == was[3]);
+    d.history.redo(), d.history.redo();
+
+    // The spare copy has them too, and it's taken as it is: gone things stay gone.
+    CHECK(d.save(errors));
+    d.items().clear(), d.itemsChanged();
+    d.setSky(std::nullopt);
+    d.items()[7] = rock;
+    CHECK(d.tick(11.0f, false, errors));
+    MapDocument next;
+    CHECK(next.open(g_tmp / "placed", errors) && next.items() == was.back() && next.sky() == dusk && next.hasAutosave());
+    CHECK(next.restoreAutosave(errors) && next.unsaved() && next.items() == d.items() && !next.sky());
+    CHECK(next.save(errors) && next.open(g_tmp / "placed", errors) && next.items().size() == 1 && !next.sky());
+    CHECK(errors.empty());
 }
 
 static void testGround() {
@@ -356,13 +564,16 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "--write")) {  // to make tests/maps/hills afresh
         MapFolder f;
         MapErrors errors;
-        std::printf("%d, hash 0x%016llxull\n", f.create(argv[2], hills(), errors), (unsigned long long)hills().hash());
+        std::printf("%d, hash 0x%016llxull\n", f.create(argv[2], asMap(hills()), errors), (unsigned long long)hills().hash());
         return 0;
     }
     g_tmp = fs::temp_directory_path() / ("eng_map_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(g_tmp);
     testFiles(argv[1]);
     testBrokenFiles(argv[1]);
+    testItemFiles(argv[1]);
+    testItemsInTheWorld();
+    testItemsUndo();
     testGround();
     testRays();
     testBrushesAndUndo();

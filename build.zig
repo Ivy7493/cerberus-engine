@@ -60,6 +60,7 @@ const eng_sources = [_][]const u8{
 /// multiply-adds, whatever the CPU offers.
 const map_sources = [_][]const u8{
     "src/map/Terrain.cpp",
+    "src/map/Items.cpp",
     "src/map/Brush.cpp",
     "src/map/MapFolder.cpp",
 };

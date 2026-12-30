@@ -1,0 +1,42 @@
+eng-map-objects 1
+
+object 000000000001
+kind gone-from-the-game
+at 0 0
+height 4.05
+turn 0
+scale 1
+boxes 2
+box 0 0.5 0 1 1 1 0
+box -0.25 1.5 0.01 0.5 0.001 2.5 45
+
+object 000000000002
+kind ghost
+at 0 0
+height 4.05
+turn 0
+scale 1
+boxes 0
+
+light 00000000000a
+at 0 0
+above-ground 2.2
+color 255 0 7
+reach 8.75
+strength 0
+
+object 0123456789ab
+kind rocks/big_rock-2
+at 1.5 -12.345
+above-ground -0.001
+turn 359.999
+scale 1.25
+boxes usual
+
+blocker ffffffffffff
+at 3 4
+above-ground 0
+turn 90
+size 4 2.5 0.1
+
+end
