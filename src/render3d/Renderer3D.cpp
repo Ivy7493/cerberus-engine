@@ -49,6 +49,8 @@ constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat kOcclusionFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // how shut in, view depth
 constexpr VkFormat kStyledFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t kShadowSize = 2048;
+constexpr uint32_t kBloomRows = 180;     // about: of bloom's largest picture
+constexpr float kOcclusionRows = 360.0f;  // about: of the occlusion picture
 
 // Mirrors shaders/scene3d.glsl (std140: vec4s and mat4s only).
 struct FrameUniforms {
@@ -557,12 +559,14 @@ void Renderer3D::createTargets(uint32_t width, uint32_t height) {
         write.pImageInfo = images.data();
         vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
     };
-    // Bloom's, down to some 20 rows, so it reaches as far at any resolution.
+    // Bloom's, from kBloomRows down to some 20, whatever the scene's resolution:
+    // it reaches as far across the screen in every style, and costs the same.
     if (m_wantBloom) {
         point(m_bloomSource, 0, {{m_linear, m_color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
         VkExtent2D e = m_extent;
         while (m_bloomLevels < kMaxBloomLevels && (m_bloomLevels == 0 || e.height > 32)) {
-            e = {(e.width + 1) / 2, (e.height + 1) / 2};
+            const uint32_t by = m_bloomLevels ? 2u : std::max(2u, (e.height + kBloomRows / 2) / kBloomRows);
+            e = {(e.width + by - 1) / by, (e.height + by - 1) / by};
             BloomLevel& l = m_bloom[size_t(m_bloomLevels++)];
             l.extent = e;
             make(l.target, kColorFormat, false, e);
@@ -571,7 +575,7 @@ void Renderer3D::createTargets(uint32_t width, uint32_t height) {
         }
     }
     if (m_wantOcclusion) {
-        m_occlusionScale = std::max(1, int(std::lround(float(height) / 540.0f)));  // soft and broad: no need for every pixel
+        m_occlusionScale = std::max(1, int(std::lround(float(height) / kOcclusionRows)));  // (soft and broad, so the same few rows do for every style)
         m_occlusionExtent = {(width + uint32_t(m_occlusionScale) - 1) / uint32_t(m_occlusionScale), (height + uint32_t(m_occlusionScale) - 1) / uint32_t(m_occlusionScale)};
         make(m_occlusion, kOcclusionFormat, false, m_occlusionExtent);
         m_occlusionFramebuffer = buildFramebuffer(dev, m_occlusionPass, {m_occlusion.view}, m_occlusionExtent);

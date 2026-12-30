@@ -15,8 +15,10 @@ void main() {
     vec3 sum = vec3(0.0);
     float weights = 0.0;
     if (pc.step_ < 1.5) {
-        for (int i = 0; i < 4; ++i) {
-            vec3 c = texture(source, uv + vec2(i & 1, i >> 1) * 2.0 * t - t).rgb;
+        // Enough points, two texels apart, to miss nothing however much smaller the target is.
+        int n = clamp(int(ceil(1.0 / (t.y * pc.size.y * 2.0) - 0.01)) + (pc.step_ < 0.5 ? 0 : 1), 2, 8);
+        for (int i = 0; i < n * n; ++i) {
+            vec3 c = texture(source, uv + (vec2(i % n, i / n) * 2.0 - float(n - 1)) * t).rgb;
             float w = 1.0;
             if (pc.step_ < 0.5) {
                 c = min(c, vec3(8.0));

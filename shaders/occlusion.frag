@@ -25,7 +25,8 @@ vec3 unpackNormal(vec2 e) {
 
 void main() {
     ivec2 size = textureSize(sceneDepth, 0);
-    ivec2 p = min(ivec2(gl_FragCoord.xy) * int(pc.look.y), size - 1);
+    int coarse = int(pc.look.y);
+    ivec2 p = min(ivec2(gl_FragCoord.xy) * coarse + coarse / 2, size - 1);
     float z = viewDepth(p);
     vec4 g = texelFetch(sceneNormal, p, 0);
     outColor = vec4(0.0, z, 0.0, 1.0);
@@ -33,7 +34,7 @@ void main() {
     bool flat_ = pc.depth.z > 0.5;  // orthographic
     float unit = pc.depth.w * (flat_ ? 1.0 : z);  // a scene pixel here, in world units
     float reach = min(pc.look.x / unit, float(size.y) * 0.12);
-    if (reach < 1.0) return;  // too far off to tell
+    if (reach < float(coarse)) return;  // too far off to tell
     vec3 n = unpackNormal(g.rg);
     n = vec3(dot(n, pc.right.xyz), dot(n, pc.up.xyz), dot(n, pc.toward.xyz));
     vec2 mid = vec2(size) * 0.5;
@@ -52,7 +53,7 @@ void main() {
         if (!flat_) v.xy *= zq, o.xy *= z;
         v -= o;
         float vv = dot(v, v), fall = max(1.0 - vv / r2, 0.0);
-        shut += solid * fall * max(dot(v, n) - unit * 1.5 - 0.02, 0.0) / sqrt(vv + 1e-4);
+        shut += solid * fall * max(dot(v, n) - unit * float(coarse) * 1.5 - 0.02, 0.0) / sqrt(vv + 1e-4);
     }
-    outColor.r = clamp(shut * 8.0 / float(COUNT), 0.0, 1.0) * smoothstep(0.75, 1.0, g.a) * smoothstep(1.0, 3.0, reach);
+    outColor.r = clamp(shut * 8.0 / float(COUNT), 0.0, 1.0) * smoothstep(0.75, 1.0, g.a) * smoothstep(1.0, 3.0, reach / float(coarse));
 }

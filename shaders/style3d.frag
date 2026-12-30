@@ -88,7 +88,13 @@ void main() {
     }
 
     // Light spilling off what's bright: over the outlines, under the palette.
-    if (pc.lift.w > 0.0) c += texture(bloom, gl_FragCoord.xy / vec2(textureSize(sceneColor, 0))).rgb * pc.lift.w;
+    if (pc.lift.w > 0.0) {
+        // It's a much smaller picture: four points round each pixel hide its grid.
+        vec2 uv = gl_FragCoord.xy / vec2(textureSize(sceneColor, 0)), t = 0.5 / vec2(textureSize(bloom, 0));
+        vec3 sum = texture(bloom, uv + t).rgb + texture(bloom, uv - t).rgb;
+        sum += texture(bloom, uv + vec2(t.x, -t.y)).rgb + texture(bloom, uv + vec2(-t.x, t.y)).rgb;
+        c += sum * 0.25 * pc.lift.w;
+    }
 
     // A soft shoulder instead of clipping where lights pile up.
     float peak = max(c.r, max(c.g, c.b));
