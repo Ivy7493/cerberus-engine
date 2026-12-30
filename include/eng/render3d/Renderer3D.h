@@ -33,6 +33,12 @@ struct Style3D {
     float contrast = 1.0f;  // above 1: lights lighter, darks darker, about a dark grey
     glm::vec3 lift{0.0f};  // what black becomes: colours the shadows, and keeps them from going dead
 
+    // Bloom: light spilling off whatever is brighter than the threshold.
+    float bloom = 0.0f;           // how much (0 = off; 1 is plenty)
+    float bloomThreshold = 1.0f;  // linear light: 1 = the brightest a white surface is in full light
+    float bloomSpread = 0.7f;     // 0 = close about it, 1 = as much far off as near
+    float glowBoost = 1.0f;       // while there's bloom, strong DrawParams3D::emissive is this many times brighter, to pass the threshold
+
     static Style3D smooth() { return {}; }
     static Style3D cel() {
         Style3D s;
@@ -99,6 +105,7 @@ struct DrawParams3D {
     float outline = 1.0f;      // scales the style's outlines and creases on this object
     bool castShadow = true;
     float rim = 0.0f;  // how much of the environment's rim light it catches (characters: 1)
+    float glow = 1.0f;  // how much of the style's glowBoost it gets (a bright sky: 0)
 };
 
 // The 3D scene: lit, shadowed, instanced meshes, drawn into an offscreen
@@ -190,24 +197,39 @@ private:
     void destroyTarget(Target& t);
     void destroyBuffers(Mesh& m);
     void recordScene2D(VkCommandBuffer cmd, uint32_t frame);
+    void recordBloom(VkCommandBuffer cmd);
     void collectRetired(bool all);
 
     Renderer2D& m_r2d;
     VulkanContext& m_context;
 
     VkRenderPass m_shadowPass = VK_NULL_HANDLE, m_scenePass = VK_NULL_HANDLE, m_stylePass = VK_NULL_HANDLE;
+    VkRenderPass m_bloomPass = VK_NULL_HANDLE, m_bloomAddPass = VK_NULL_HANDLE;  // (the second keeps what's there)
     VkDescriptorSetLayout m_frameLayout = VK_NULL_HANDLE, m_styleLayout = VK_NULL_HANDLE;
-    VkPipelineLayout m_sceneLayout = VK_NULL_HANDLE, m_stylePipelineLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_sceneLayout = VK_NULL_HANDLE, m_stylePipelineLayout = VK_NULL_HANDLE, m_bloomLayout = VK_NULL_HANDLE;
     VkPipeline m_meshPipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE, m_stylePipeline = VK_NULL_HANDLE;
+    VkPipeline m_bloomPipeline = VK_NULL_HANDLE, m_bloomAddPipeline = VK_NULL_HANDLE;
     std::array<VkPipeline, 3> m_scene2DPipelines{};  // by BlendMode
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
-    VkSampler m_nearest = VK_NULL_HANDLE, m_shadowSampler = VK_NULL_HANDLE;
+    VkSampler m_nearest = VK_NULL_HANDLE, m_linear = VK_NULL_HANDLE, m_shadowSampler = VK_NULL_HANDLE;
 
     Target m_shadow;
     VkFramebuffer m_shadowFramebuffer = VK_NULL_HANDLE;
     Target m_color, m_normal, m_depth, m_styled;
     VkFramebuffer m_sceneFramebuffer = VK_NULL_HANDLE, m_styleFramebuffer = VK_NULL_HANDLE;
     VkDescriptorSet m_styleSet = VK_NULL_HANDLE;
+    // Bloom's targets, each half the one before; made the first time it's on.
+    static constexpr int kMaxBloomLevels = 6;
+    struct BloomLevel {
+        Target target;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;  // to read it with
+        VkExtent2D extent{0, 0};
+    };
+    std::array<BloomLevel, kMaxBloomLevels> m_bloom{};
+    bool m_wantBloom = false;
+    int m_bloomLevels = 0;                       // in use (0 = not made)
+    VkDescriptorSet m_bloomSource = VK_NULL_HANDLE;  // the scene's colour
     TextureId m_output = 0;  // m_styled's slot in Renderer2D
     VkExtent2D m_extent{0, 0};
 

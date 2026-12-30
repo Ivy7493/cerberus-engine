@@ -36,6 +36,9 @@ const uint32_t kFullscreenVert[] =
 const uint32_t kStyleFrag[] =
 #include "style3d.frag.inc"
     ;
+const uint32_t kBloomFrag[] =
+#include "bloom.frag.inc"
+    ;
 
 constexpr VkFormat kColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // linear light
 constexpr VkFormat kNormalFormat = VK_FORMAT_R8G8B8A8_UNORM;      // octahedral normal, outline, coverage
@@ -57,6 +60,11 @@ struct ScenePush {
 };
 struct StylePush {
     glm::vec4 right, up, toward, depth, look, origin, grade, lift;
+};
+
+struct BloomPush {
+    glm::vec2 size;
+    float step, threshold, share;
 };
 
 void check(VkResult r, const char* what) {
@@ -155,15 +163,15 @@ VkPipeline buildPipeline(VkDevice dev, const PipelineDesc& d) {
     return pipeline;
 }
 
-VkAttachmentDescription attachment(VkFormat format, VkImageLayout finalLayout) {
+VkAttachmentDescription attachment(VkFormat format, VkImageLayout finalLayout, bool keep = false) {
     VkAttachmentDescription a{};
     a.format = format;
     a.samples = VK_SAMPLE_COUNT_1_BIT;
-    a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    a.loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    a.initialLayout = keep ? finalLayout : VK_IMAGE_LAYOUT_UNDEFINED;
     a.finalLayout = finalLayout;
     return a;
 }
@@ -266,17 +274,23 @@ Renderer3D::~Renderer3D() {
     vkDestroyPipeline(dev, m_meshPipeline, nullptr);
     vkDestroyPipeline(dev, m_shadowPipeline, nullptr);
     vkDestroyPipeline(dev, m_stylePipeline, nullptr);
+    vkDestroyPipeline(dev, m_bloomPipeline, nullptr);
+    vkDestroyPipeline(dev, m_bloomAddPipeline, nullptr);
     for (VkPipeline p : m_scene2DPipelines) vkDestroyPipeline(dev, p, nullptr);
     vkDestroyPipelineLayout(dev, m_sceneLayout, nullptr);
     vkDestroyPipelineLayout(dev, m_stylePipelineLayout, nullptr);
+    vkDestroyPipelineLayout(dev, m_bloomLayout, nullptr);
     vkDestroyDescriptorPool(dev, m_pool, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_frameLayout, nullptr);
     vkDestroyDescriptorSetLayout(dev, m_styleLayout, nullptr);
     vkDestroySampler(dev, m_nearest, nullptr);
+    vkDestroySampler(dev, m_linear, nullptr);
     vkDestroySampler(dev, m_shadowSampler, nullptr);
     vkDestroyRenderPass(dev, m_shadowPass, nullptr);
     vkDestroyRenderPass(dev, m_scenePass, nullptr);
     vkDestroyRenderPass(dev, m_stylePass, nullptr);
+    vkDestroyRenderPass(dev, m_bloomPass, nullptr);
+    vkDestroyRenderPass(dev, m_bloomAddPass, nullptr);
 }
 
 void Renderer3D::createPasses() {
@@ -286,6 +300,8 @@ void Renderer3D::createPasses() {
     m_shadowPass = buildPass(dev, {attachment(kDepthFormat, readDepth)}, 0, true);
     m_scenePass = buildPass(dev, {attachment(kColorFormat, read), attachment(kNormalFormat, read), attachment(kDepthFormat, readDepth)}, 2, true);
     m_stylePass = buildPass(dev, {attachment(kStyledFormat, read)}, 1, false);
+    m_bloomPass = buildPass(dev, {attachment(kColorFormat, read)}, 1, false);
+    m_bloomAddPass = buildPass(dev, {attachment(kColorFormat, read, true)}, 1, false);
 }
 
 void Renderer3D::createLayouts() {
@@ -304,7 +320,8 @@ void Renderer3D::createLayouts() {
                                {1, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
     m_styleLayout = setLayout({{0, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                {1, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                               {2, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
+                               {2, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                               {3, image, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
 
     auto pipelineLayout = [&](const std::vector<VkDescriptorSetLayout>& sets, VkPushConstantRange push) {
         VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -318,11 +335,12 @@ void Renderer3D::createLayouts() {
     };
     m_sceneLayout = pipelineLayout({m_r2d.textureSetLayout(), m_frameLayout}, {both, 0, sizeof(ScenePush)});
     m_stylePipelineLayout = pipelineLayout({m_styleLayout}, {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(StylePush)});
+    m_bloomLayout = pipelineLayout({m_r2d.textureSetLayout()}, {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BloomPush)});
 
     VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Renderer2D::kFramesInFlight},
-                                    {image, Renderer2D::kFramesInFlight + 3}};
+                                    {image, Renderer2D::kFramesInFlight + 4 + kMaxBloomLevels + 1}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = Renderer2D::kFramesInFlight + 1;
+    pool.maxSets = Renderer2D::kFramesInFlight + 1 + kMaxBloomLevels + 1;
     pool.poolSizeCount = 2;
     pool.pPoolSizes = sizes;
     check(vkCreateDescriptorPool(dev, &pool, nullptr, &m_pool), "the descriptor pool");
@@ -331,11 +349,18 @@ void Renderer3D::createLayouts() {
     alloc.descriptorSetCount = 1;
     alloc.pSetLayouts = &m_styleLayout;
     check(vkAllocateDescriptorSets(dev, &alloc, &m_styleSet), "the style descriptor set");
+    VkDescriptorSetLayout one = m_r2d.textureSetLayout();
+    alloc.pSetLayouts = &one;
+    check(vkAllocateDescriptorSets(dev, &alloc, &m_bloomSource), "a bloom descriptor set");
+    for (BloomLevel& l : m_bloom) check(vkAllocateDescriptorSets(dev, &alloc, &l.set), "a bloom descriptor set");
 
     VkSamplerCreateInfo s{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     s.magFilter = s.minFilter = VK_FILTER_NEAREST;
     s.addressModeU = s.addressModeV = s.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     check(vkCreateSampler(dev, &s, nullptr, &m_nearest), "a sampler");
+    s.magFilter = s.minFilter = VK_FILTER_LINEAR;
+    check(vkCreateSampler(dev, &s, nullptr, &m_linear), "a sampler");
+    s.magFilter = s.minFilter = VK_FILTER_NEAREST;
     s.compareEnable = VK_TRUE;
     s.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     check(vkCreateSampler(dev, &s, nullptr, &m_shadowSampler), "the shadow sampler");
@@ -413,6 +438,15 @@ void Renderer3D::createPipelines() {
     style.frag = kStyleFrag, style.fragSize = sizeof kStyleFrag;
     style.blends = {opaque()};
     m_stylePipeline = buildPipeline(dev, style);
+
+    PipelineDesc bloom = style;
+    bloom.pass = m_bloomPass;
+    bloom.layout = m_bloomLayout;
+    bloom.frag = kBloomFrag, bloom.fragSize = sizeof kBloomFrag;
+    m_bloomPipeline = buildPipeline(dev, bloom);
+    bloom.pass = m_bloomAddPass;
+    bloom.blends = {add};
+    m_bloomAddPipeline = buildPipeline(dev, bloom);
 }
 
 void Renderer3D::createShadowMap() {
@@ -469,6 +503,12 @@ void Renderer3D::destroyTargets() {
     if (m_styleFramebuffer) vkDestroyFramebuffer(dev, m_styleFramebuffer, nullptr);
     m_sceneFramebuffer = m_styleFramebuffer = VK_NULL_HANDLE;
     for (Target* t : {&m_color, &m_normal, &m_depth, &m_styled}) destroyTarget(*t);
+    for (BloomLevel& l : m_bloom) {
+        if (l.framebuffer) vkDestroyFramebuffer(dev, l.framebuffer, nullptr);
+        l.framebuffer = VK_NULL_HANDLE;
+        destroyTarget(l.target);
+    }
+    m_bloomLevels = 0;
 }
 
 // Called between frames' recordings (begin()), so waiting for the device is enough.
@@ -477,28 +517,47 @@ void Renderer3D::createTargets(uint32_t width, uint32_t height) {
     vkDeviceWaitIdle(dev);
     destroyTargets();
     m_extent = {width, height};
-    auto make = [&](Target& t, VkFormat format, bool depth) {
-        vkutil::createImage(m_context, width, height, format, VK_IMAGE_TILING_OPTIMAL,
+    auto make = [&](Target& t, VkFormat format, bool depth, VkExtent2D e) {
+        vkutil::createImage(m_context, e.width, e.height, format, VK_IMAGE_TILING_OPTIMAL,
                             (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT,
                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, t.image, t.memory);
         t.view = vkutil::createImageView(m_context, t.image, format, depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
     };
-    make(m_color, kColorFormat, false);
-    make(m_normal, kNormalFormat, false);
-    make(m_depth, kDepthFormat, true);
-    make(m_styled, kStyledFormat, false);
+    make(m_color, kColorFormat, false, m_extent);
+    make(m_normal, kNormalFormat, false, m_extent);
+    make(m_depth, kDepthFormat, true, m_extent);
+    make(m_styled, kStyledFormat, false, m_extent);
     m_sceneFramebuffer = buildFramebuffer(dev, m_scenePass, {m_color.view, m_normal.view, m_depth.view}, m_extent);
     m_styleFramebuffer = buildFramebuffer(dev, m_stylePass, {m_styled.view}, m_extent);
 
-    VkDescriptorImageInfo images[3] = {{m_nearest, m_color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+    auto point = [&](VkDescriptorSet set, uint32_t binding, const std::vector<VkDescriptorImageInfo>& images) {
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.dstBinding = binding;
+        write.descriptorCount = uint32_t(images.size());  // consecutive bindings
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = images.data();
+        vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+    };
+    // Bloom's, down to some 20 rows, so it reaches as far at any resolution.
+    if (m_wantBloom) {
+        point(m_bloomSource, 0, {{m_linear, m_color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
+        VkExtent2D e = m_extent;
+        while (m_bloomLevels < kMaxBloomLevels && (m_bloomLevels == 0 || e.height > 32)) {
+            e = {(e.width + 1) / 2, (e.height + 1) / 2};
+            BloomLevel& l = m_bloom[size_t(m_bloomLevels++)];
+            l.extent = e;
+            make(l.target, kColorFormat, false, e);
+            l.framebuffer = buildFramebuffer(dev, m_bloomPass, {l.target.view}, e);  // (both passes: they're compatible)
+            point(l.set, 0, {{m_linear, l.target.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
+        }
+    }
+    // What isn't on is never read, but something has to be bound.
+    VkImageView none = m_r2d.m_textures[Renderer2D::kWhite].res.view;
+    point(m_styleSet, 0, {{m_nearest, m_color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                        {m_nearest, m_normal.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                       {m_nearest, m_depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = m_styleSet;
-    write.descriptorCount = 3;  // consecutive bindings
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = images;
-    vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+                                       {m_nearest, m_depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+                          {m_linear, m_bloomLevels ? m_bloom[0].target.view : none, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
     m_output = m_r2d.setExternalTexture(m_output, m_styled.view, m_nearest, width, height);
 }
 
@@ -576,7 +635,9 @@ void Renderer3D::begin(const Camera3D& camera, const Environment3D& environment,
     // A few pixels to spare around the screen, for the sub-pixel shift below.
     int margin = m_pixel > 1 ? 4 : 0;
     auto w = uint32_t(int(std::ceil(screen.x / float(m_pixel))) + margin), h = uint32_t(int(std::ceil(screen.y / float(m_pixel))) + margin);
-    if (w != m_extent.width || h != m_extent.height) createTargets(w, h);
+    const bool bloom = style.bloom > 0.0f && !m_wantBloom;
+    m_wantBloom |= bloom;  // (made once, then kept: turning it on and off costs nothing more)
+    if (w != m_extent.width || h != m_extent.height || bloom) createTargets(w, h);
     m_viewport = glm::vec2(w, h) * float(m_pixel);
 
     m_ditherOrigin = {0.0f, 0.0f};
@@ -615,7 +676,12 @@ void Renderer3D::draw(MeshId mesh, const glm::mat4& transform, const DrawParams3
         ++m_dropped;
         return;
     }
-    m_items.push_back({mesh, p.texture, p.castShadow && p.tint.a > 0.5f, {transform, p.tint, glm::vec4(p.emissive, p.outline), p.rim}});
+    glm::vec3 emissive = p.emissive;
+    if (m_style.bloom > 0.0f && m_style.glowBoost != 1.0f && p.glow > 0.0f) {  // only what shines, not what's a little self-lit
+        float k = glm::smoothstep(0.55f, 0.95f, std::max({emissive.r, emissive.g, emissive.b})) * p.glow;
+        emissive *= std::pow(1.0f + (m_style.glowBoost - 1.0f) * k, 1.0f / 2.4f);  // (it's sRGB still)
+    }
+    m_items.push_back({mesh, p.texture, p.castShadow && p.tint.a > 0.5f, {transform, p.tint, glm::vec4(emissive, p.outline), p.rim}});
 }
 
 void Renderer3D::addLight(const PointLight3D& light) {
@@ -727,6 +793,8 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     recordScene2D(cmd, frameIndex);
     vkCmdEndRenderPass(cmd);
 
+    if (m_style.bloom > 0.0f) recordBloom(cmd);
+
     beginPass(cmd, m_stylePass, m_styleFramebuffer, m_extent, {{.color = {{0, 0, 0, 1}}}});
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_stylePipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_stylePipelineLayout, 0, 1, &m_styleSet, 0, nullptr);
@@ -741,7 +809,7 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     // At full resolution a one-pixel line would vanish; keep it ~1/500 of the height.
     sp.origin = {m_ditherOrigin, std::max(1.0f, std::round(float(m_extent.height) / 540.0f)), 0.0f};
     sp.grade = {m_style.tint, m_style.contrast};
-    sp.lift = {m_style.lift, 0.0f};
+    sp.lift = {m_style.lift, std::max(m_style.bloom, 0.0f)};
     vkCmdPushConstants(cmd, m_stylePipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof sp, &sp);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
@@ -750,6 +818,23 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     m_stats.lights = uint32_t(m_lights.size());
     m_stats.droppedInstances = m_dropped;
     m_stats.resolution = {int(m_extent.width), int(m_extent.height)};
+}
+
+// Down the levels, picking out what's bright on the first step, then back up,
+// each level given its share of the wider glow below it. m_bloom[0] is the result.
+void Renderer3D::recordBloom(VkCommandBuffer cmd) {
+    auto step = [&](VkRenderPass pass, VkPipeline pipeline, VkDescriptorSet from, const BloomLevel& to, float kind) {
+        beginPass(cmd, pass, to.framebuffer, to.extent, {{.color = {{0, 0, 0, 0}}}});
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_bloomLayout, 0, 1, &from, 0, nullptr);
+        BloomPush push{{to.extent.width, to.extent.height}, kind, m_style.bloomThreshold, std::clamp(m_style.bloomSpread, 0.0f, 1.0f)};
+        vkCmdPushConstants(cmd, m_bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+    };
+    for (int i = 0; i < m_bloomLevels; ++i)
+        step(m_bloomPass, m_bloomPipeline, i ? m_bloom[size_t(i - 1)].set : m_bloomSource, m_bloom[size_t(i)], i ? 1.0f : 0.0f);
+    for (int i = m_bloomLevels - 2; i >= 0; --i) step(m_bloomAddPass, m_bloomAddPipeline, m_bloom[size_t(i + 1)].set, m_bloom[size_t(i)], 2.0f);
 }
 
 // Renderer2D's beginScene() batches, inside the scene pass.

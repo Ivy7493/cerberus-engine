@@ -3,6 +3,7 @@
 layout(set = 0, binding = 0) uniform sampler2D sceneColor;
 layout(set = 0, binding = 1) uniform sampler2D sceneNormal;
 layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 3) uniform sampler2D bloom;
 layout(push_constant) uniform Push {
     vec4 right;   // world-space camera axes
     vec4 up;
@@ -11,7 +12,7 @@ layout(push_constant) uniform Push {
     vec4 look;    // outline, crease, color levels, saturation
     vec4 origin;  // xy = dither origin, z = outline width in scene pixels
     vec4 grade;   // tint, contrast
-    vec4 lift;    // what black becomes
+    vec4 lift;    // what black becomes; w = bloom
 } pc;
 layout(location = 0) out vec4 outColor;
 
@@ -64,6 +65,9 @@ void main() {
         c *= 1.0 - edge * pc.look.x * g.b;
         c *= 1.0 + crease * (1.0 - edge) * pc.look.y * 2.0 * g.b;
     }
+
+    // Light spilling off what's bright: over the outlines, under the palette.
+    if (pc.lift.w > 0.0) c += texture(bloom, gl_FragCoord.xy / vec2(textureSize(sceneColor, 0))).rgb * pc.lift.w;
 
     // A soft shoulder instead of clipping where lights pile up.
     float peak = max(c.r, max(c.g, c.b));
