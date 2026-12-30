@@ -28,6 +28,11 @@ struct Style3D {
     int colorLevels = 0;        // per channel, ordered-dithered (0 = all of them)
     float saturation = 1.0f;
 
+    // Colour grading, on the finished picture (as it's seen, before the palette).
+    glm::vec3 tint{1.0f};  // multiplies everything
+    float contrast = 1.0f;  // above 1: lights lighter, darks darker, about a dark grey
+    glm::vec3 lift{0.0f};  // what black becomes: colours the shadows, and keeps them from going dead
+
     static Style3D smooth() { return {}; }
     static Style3D cel() {
         Style3D s;
@@ -70,6 +75,11 @@ struct Environment3D {
     // What stands between the eye and this spot dissolves, this wide around it. 0 = off.
     glm::vec3 clearTo{0.0f};
     float clearRadius = 0.0f;
+    // Light along the edges of what's drawn with DrawParams3D::rim, to stand it
+    // out from what's behind. In flat steps when the style's light is banded. 0 = off.
+    glm::vec3 rimColor{1.0f};
+    float rimIntensity = 0.0f;
+    float rimWidth = 0.4f;  // how far in from the edge it reaches (0..1: only where a surface turns away .. all of it)
     // The sun's shadow map covers this far around the camera's target.
     float shadowRadius = 24.0f;
     float shadowStrength = 1.0f;  // 0 = no shadows
@@ -88,6 +98,7 @@ struct DrawParams3D {
     glm::vec3 emissive{0.0f};  // added after lighting
     float outline = 1.0f;      // scales the style's outlines and creases on this object
     bool castShadow = true;
+    float rim = 0.0f;  // how much of the environment's rim light it catches (characters: 1)
 };
 
 // The 3D scene: lit, shadowed, instanced meshes, drawn into an offscreen
@@ -148,6 +159,7 @@ private:
         glm::mat4 transform;
         glm::vec4 tint;
         glm::vec4 emissive;  // a = outline
+        float rim;
     };
     struct Item {
         MeshId mesh;

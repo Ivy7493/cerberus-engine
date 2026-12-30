@@ -14,6 +14,8 @@ layout(set = 1, binding = 0) uniform Frame {
     vec4 origin;         // xy = dither pattern origin (scene pixels), z = lights, w = 1 / shadow map size
     vec4 eye;            // xyz = where the camera stands
     vec4 clearTo;        // xyz = what must stay in sight, w = how wide around it (0 = off)
+    vec4 toward;         // xyz = toward the viewer, if orthographic (w = 1)
+    vec4 rim;            // linear, intensity applied; w = how far in from the edge it reaches
     vec4 lightPos[MAX_LIGHTS];    // w = radius
     vec4 lightColor[MAX_LIGHTS];  // linear, intensity applied
 } frame;
@@ -66,6 +68,16 @@ vec3 banded(vec3 light, vec2 pixel) {
     float f = floor(x), step_ = f + smoothstep(1.0 - max(frame.band.y, 1e-3), 1.0, x - f);
     float level = step_ / n;
     return light * (level * level / lum);
+}
+
+// Light catching a surface's edge as seen from here, most of it from above.
+vec3 rimLight(vec3 world, vec3 n, vec3 albedo, float strength, vec2 pixel) {
+    if (strength <= 0.0 || frame.rim.w <= 0.0) return vec3(0.0);
+    vec3 toEye = frame.toward.w > 0.5 ? frame.toward.xyz : normalize(frame.eye.xyz - world);
+    float x = clamp((1.0 - max(dot(n, toEye), 0.0) - (1.0 - frame.rim.w)) / frame.rim.w, 0.0, 1.0);
+    if (frame.band.x >= 1.0) x = clamp(floor(x * 2.0 + 0.5 + (bayer(pixel) - 0.5) * frame.band.z) * 0.5, 0.0, 1.0);  // two flat steps
+    else x *= x;
+    return frame.rim.rgb * mix(albedo, vec3(1.0), 0.25) * (x * strength * (n.y * 0.4 + 0.6));
 }
 
 vec3 ambientLight(vec3 n) { return mix(frame.ambientGround.rgb, frame.ambientSky.rgb, n.y * 0.5 + 0.5); }

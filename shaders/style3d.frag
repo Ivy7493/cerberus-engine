@@ -1,5 +1,5 @@
 #version 450
-// The lit scene -> the picture: outlines, creases, palette, sRGB.
+// The lit scene -> the picture: outlines, creases, grading, palette, sRGB.
 layout(set = 0, binding = 0) uniform sampler2D sceneColor;
 layout(set = 0, binding = 1) uniform sampler2D sceneNormal;
 layout(set = 0, binding = 2) uniform sampler2D sceneDepth;
@@ -10,6 +10,8 @@ layout(push_constant) uniform Push {
     vec4 depth;   // orthographic: range, 0. perspective: near, far. z = 1 if orthographic, w = scene pixel in world units (perspective: per unit of depth)
     vec4 look;    // outline, crease, color levels, saturation
     vec4 origin;  // xy = dither origin, z = outline width in scene pixels
+    vec4 grade;   // tint, contrast
+    vec4 lift;    // what black becomes
 } pc;
 layout(location = 0) out vec4 outColor;
 
@@ -69,6 +71,12 @@ void main() {
     c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, pc.look.w);
     c = clamp(c, 0.0, 1.0);
     c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    // Grading, on the picture as it's seen. The contrast turns about a dark
+    // grey, so more of it doesn't sink a dim scene.
+    if (pc.grade != vec4(1.0) || pc.lift.rgb != vec3(0.0)) {
+        c = (c * pc.grade.rgb - 0.35) * pc.grade.a + 0.35;
+        c = clamp(pc.lift.rgb + c * (1.0 - pc.lift.rgb), 0.0, 1.0);
+    }
     if (pc.look.z >= 2.0) {
         float n = pc.look.z - 1.0;
         c = floor(c * n + bayer(p)) / n;

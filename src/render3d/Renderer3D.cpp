@@ -47,7 +47,7 @@ constexpr uint32_t kShadowSize = 2048;
 struct FrameUniforms {
     glm::mat4 viewProj;
     glm::mat4 shadowViewProj;
-    glm::vec4 sunDir, sunColor, ambientSky, ambientGround, fogColor, band, origin, eye, clearTo;
+    glm::vec4 sunDir, sunColor, ambientSky, ambientGround, fogColor, band, origin, eye, clearTo, toward, rim;
     glm::vec4 lightPos[Renderer3D::kMaxLights];
     glm::vec4 lightColor[Renderer3D::kMaxLights];
 };
@@ -56,7 +56,7 @@ struct ScenePush {
     float lit;
 };
 struct StylePush {
-    glm::vec4 right, up, toward, depth, look, origin;
+    glm::vec4 right, up, toward, depth, look, origin, grade, lift;
 };
 
 void check(VkResult r, const char* what) {
@@ -358,6 +358,7 @@ void Renderer3D::createPipelines() {
         mesh.attributes.push_back({4 + i, 1, VK_FORMAT_R32G32B32A32_SFLOAT, uint32_t(offsetof(Instance, transform) + i * sizeof(glm::vec4))});
     mesh.attributes.push_back({8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Instance, tint)});
     mesh.attributes.push_back({9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Instance, emissive)});
+    mesh.attributes.push_back({10, 1, VK_FORMAT_R32_SFLOAT, offsetof(Instance, rim)});
     mesh.blends = {opaque(), opaque()};
     mesh.cull = VK_CULL_MODE_BACK_BIT;
     mesh.depthTest = mesh.depthWrite = true;
@@ -614,7 +615,7 @@ void Renderer3D::draw(MeshId mesh, const glm::mat4& transform, const DrawParams3
         ++m_dropped;
         return;
     }
-    m_items.push_back({mesh, p.texture, p.castShadow && p.tint.a > 0.5f, {transform, p.tint, glm::vec4(p.emissive, p.outline)}});
+    m_items.push_back({mesh, p.texture, p.castShadow && p.tint.a > 0.5f, {transform, p.tint, glm::vec4(p.emissive, p.outline), p.rim}});
 }
 
 void Renderer3D::addLight(const PointLight3D& light) {
@@ -680,6 +681,8 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     u.ambientGround = glm::vec4(toLinear(env.ambientGround), env.farFogEnd);
     u.eye = glm::vec4(m_drawCamera.eye(), 0.0f);
     u.clearTo = glm::vec4(env.clearTo, env.clearRadius);
+    u.toward = glm::vec4(-m_drawCamera.forward(), m_drawCamera.orthographic() ? 1.0f : 0.0f);
+    u.rim = glm::vec4(toLinear(env.rimColor) * env.rimIntensity, env.rimIntensity > 0.0f ? std::clamp(env.rimWidth, 0.0f, 1.0f) : 0.0f);
     u.fogColor = glm::vec4(toLinear(env.background), env.fogDepth);
     u.band = {float(m_style.lightBands), m_style.bandSoftness, m_style.bandDither, env.fogTop};
     u.origin = {m_ditherOrigin, float(m_lights.size()), 1.0f / float(kShadowSize)};
@@ -737,6 +740,8 @@ void Renderer3D::record(VkCommandBuffer cmd, uint32_t frameIndex) {
     sp.look = {m_style.outline, m_style.crease, float(m_style.colorLevels), m_style.saturation};
     // At full resolution a one-pixel line would vanish; keep it ~1/500 of the height.
     sp.origin = {m_ditherOrigin, std::max(1.0f, std::round(float(m_extent.height) / 540.0f)), 0.0f};
+    sp.grade = {m_style.tint, m_style.contrast};
+    sp.lift = {m_style.lift, 0.0f};
     vkCmdPushConstants(cmd, m_stylePipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof sp, &sp);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
