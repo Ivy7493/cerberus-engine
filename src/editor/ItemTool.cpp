@@ -47,6 +47,11 @@ std::optional<float> alongLine(glm::vec3 origin, glm::vec3 dir, const Camera3D::
     return (b * glm::dot(ray.dir, w) - glm::dot(dir, w)) / d;
 }
 
+// Whether you see that side of the box from here, rather than its inside.
+bool facesEye(const SolidBox& box, int axis, int side, glm::vec3 eye) {
+    return box.toLocal(eye)[axis] * float(side) > box.half[axis];
+}
+
 std::string number(float v) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.2f", double(v));
@@ -458,7 +463,8 @@ void ItemTool::update(const Frame& f) {
                     glm::vec3 at{0.0f};
                     at[axis] = box->half[axis] * float(side);
                     at = box->toWorld(at);
-                    const float off = glm::distance(f.camera.project(at, f.viewport), mouse);
+                    float off = glm::distance(f.camera.project(at, f.viewport), mouse);
+                    if (!facesEye(*box, axis, side, f.camera.eye())) off += kHandleReach * 0.4f;  // the near one, when two lie together
                     if (off < nearest) nearest = off, m_drag.kind = Drag::Kind::Face, m_drag.axis = axis, m_drag.side = side, m_drag.from = at;
                 }
             m_drag.box = *box;
@@ -555,6 +561,17 @@ void ItemTool::overlay(Renderer2D& r2d, const MapDocument& d, const Camera3D& ca
         lines.ring(at, {0, 0, 1}, {0, 1, 0}, r, color * glm::vec4(1, 1, 1, 0.6f));
         lines.line(at, {at.x, ground.sampleHeight(at.x, at.z), at.z}, color);  // which spot it's over
     };
+    if (m_work == Work::Collision) {  // in sight through trees and the like, unless they're specks
+        auto faint = [&](const SolidBox& b, glm::vec4 color) {
+            const float size = std::max({b.half.x, b.half.y, b.half.z}), away = camera.depth(b.center);
+            if (away < size * 120.0f) lines.box(b, color * glm::vec4(1, 1, 1, 0.6f), 1.0f);
+        };
+        for (const auto& [id, item] : d.items()) {
+            if (item.type == Item::Type::Blocker) faint(solidBlocker(item, ground), kBlockerColor);
+            if (item.type == Item::Type::Object)
+                for (const Box& b : boxesOf(item)) faint(solidBox(item, b, ground), kBoxColor);
+        }
+    }
     if (m_placing) {
         if (m_cursor && m_placing->type == Item::Type::Light) reach(*m_placing, 0.8f);
         else if (m_cursor) lines.box(outline(*m_placing, ground), kChosenColor);
@@ -575,7 +592,8 @@ void ItemTool::overlay(Renderer2D& r2d, const MapDocument& d, const Camera3D& ca
                 glm::vec3 at{0.0f};
                 at[axis] = box->half[axis] * float(side);
                 const bool held = m_drag.kind == Drag::Kind::Face && m_drag.axis == axis && m_drag.side == side;
-                lines.dot(box->toWorld(at), held ? glm::vec4(1.0f) : kChosenColor, held ? 8.0f : 6.0f);
+                const bool near = facesEye(*box, axis, side, camera.eye());
+                lines.dot(box->toWorld(at), held ? glm::vec4(1.0f) : kChosenColor * glm::vec4(1, 1, 1, near ? 1.0f : 0.5f), held ? 8.0f : near ? 6.5f : 4.0f);
             }
 }
 
@@ -662,7 +680,11 @@ void ItemTool::chosenPanel(ui::Context& ui, MapDocument& d) {
     if (one && one->type == Item::Type::Light) lightPanel(ui, d);
     one = chosen(d);
     if (one) {
-        ui::text(number(thousandths(one->y)) + (one->followsGround ? " above the ground" : " up from height 0"), {.small = true, .dim = true});
+        const std::string up = number(std::abs(thousandths(one->y)));
+        ui::text(!one->followsGround ? "At height " + number(thousandths(one->y))
+                 : one->y == 0       ? "On the ground"
+                                     : up + (one->y > 0 ? " above the ground" : " into the ground"),
+                 {.small = true, .dim = true});
         bool follows = one->followsGround;
         if (ui::checkbox(CLAY_ID("item-follow"), "Moves with the ground", follows)) {
             Item now = *one;
