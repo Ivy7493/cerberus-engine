@@ -319,7 +319,10 @@ void VulkanContext::createLogicalDevice() {
         queueCreateInfos.push_back(queueCreateInfo);
     }
 
-    VkPhysicalDeviceFeatures deviceFeatures{};
+    // Renderer3D blends its colour and normal targets differently.
+    VkPhysicalDeviceFeatures supported{}, deviceFeatures{};
+    vkGetPhysicalDeviceFeatures(m_physicalDevice, &supported);
+    deviceFeatures.independentBlend = supported.independentBlend;
 
     VkDeviceCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

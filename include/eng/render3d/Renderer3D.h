@@ -28,6 +28,22 @@ struct Style3D {
     int colorLevels = 0;        // per channel, ordered-dithered (0 = all of them)
     float saturation = 1.0f;
 
+    // Colour grading, on the finished picture (as it's seen, before the palette).
+    glm::vec3 tint{1.0f};  // multiplies everything
+    float contrast = 1.0f;  // above 1: lights lighter, darks darker, about a dark grey
+    glm::vec3 lift{0.0f};  // what black becomes: colours the shadows, and keeps them from going dead
+
+    // Bloom: light spilling off whatever is brighter than the threshold.
+    float bloom = 0.0f;           // how much (0 = off; 1 is plenty)
+    float bloomThreshold = 1.0f;  // linear light: 1 = the brightest a white surface is in full light
+    float bloomSpread = 0.7f;     // 0 = close about it, 1 = as much far off as near
+    float glowBoost = 1.0f;       // while there's bloom, strong DrawParams3D::emissive is this many times brighter, to pass the threshold
+
+    // Ambient occlusion: corners, and the ground at the foot of things, get
+    // less ambient light. The sun, lamps and what glows aren't dimmed.
+    float occlusion = 0.0f;        // how much (0 = off, 1 = no ambient light left in the deepest corners)
+    float occlusionRadius = 0.7f;  // how far something shuts in what's beside it, world units
+
     static Style3D smooth() { return {}; }
     static Style3D cel() {
         Style3D s;
@@ -70,6 +86,11 @@ struct Environment3D {
     // What stands between the eye and this spot dissolves, this wide around it. 0 = off.
     glm::vec3 clearTo{0.0f};
     float clearRadius = 0.0f;
+    // Light along the edges of what's drawn with DrawParams3D::rim, to stand it
+    // out from what's behind. In flat steps when the style's light is banded. 0 = off.
+    glm::vec3 rimColor{1.0f};
+    float rimIntensity = 0.0f;
+    float rimWidth = 0.4f;  // how far in from the edge it reaches (0..1: only where a surface turns away .. all of it)
     // The sun's shadow map covers this far around the camera's target.
     float shadowRadius = 24.0f;
     float shadowStrength = 1.0f;  // 0 = no shadows
@@ -88,6 +109,8 @@ struct DrawParams3D {
     glm::vec3 emissive{0.0f};  // added after lighting
     float outline = 1.0f;      // scales the style's outlines and creases on this object
     bool castShadow = true;
+    float rim = 0.0f;  // how much of the environment's rim light it catches (characters: 1)
+    float glow = 1.0f;  // how much of the style's glowBoost it gets (a bright sky: 0)
 };
 
 // The 3D scene: lit, shadowed, instanced meshes, drawn into an offscreen
@@ -148,6 +171,7 @@ private:
         glm::mat4 transform;
         glm::vec4 tint;
         glm::vec4 emissive;  // a = outline
+        float rim;
     };
     struct Item {
         MeshId mesh;
@@ -178,24 +202,46 @@ private:
     void destroyTarget(Target& t);
     void destroyBuffers(Mesh& m);
     void recordScene2D(VkCommandBuffer cmd, uint32_t frame);
+    void recordBloom(VkCommandBuffer cmd);
     void collectRetired(bool all);
 
     Renderer2D& m_r2d;
     VulkanContext& m_context;
 
     VkRenderPass m_shadowPass = VK_NULL_HANDLE, m_scenePass = VK_NULL_HANDLE, m_stylePass = VK_NULL_HANDLE;
+    VkRenderPass m_occlusionPass = VK_NULL_HANDLE;
+    VkRenderPass m_bloomPass = VK_NULL_HANDLE, m_bloomAddPass = VK_NULL_HANDLE;  // (the second keeps what's there)
     VkDescriptorSetLayout m_frameLayout = VK_NULL_HANDLE, m_styleLayout = VK_NULL_HANDLE;
-    VkPipelineLayout m_sceneLayout = VK_NULL_HANDLE, m_stylePipelineLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_sceneLayout = VK_NULL_HANDLE, m_stylePipelineLayout = VK_NULL_HANDLE, m_bloomLayout = VK_NULL_HANDLE;
     VkPipeline m_meshPipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE, m_stylePipeline = VK_NULL_HANDLE;
+    VkPipeline m_occlusionPipeline = VK_NULL_HANDLE;
+    VkPipeline m_bloomPipeline = VK_NULL_HANDLE, m_bloomAddPipeline = VK_NULL_HANDLE;
     std::array<VkPipeline, 3> m_scene2DPipelines{};  // by BlendMode
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
-    VkSampler m_nearest = VK_NULL_HANDLE, m_shadowSampler = VK_NULL_HANDLE;
+    VkSampler m_nearest = VK_NULL_HANDLE, m_linear = VK_NULL_HANDLE, m_shadowSampler = VK_NULL_HANDLE;
 
     Target m_shadow;
     VkFramebuffer m_shadowFramebuffer = VK_NULL_HANDLE;
     Target m_color, m_normal, m_depth, m_styled;
+    Target m_occlusion;  // made the first time it's on, like bloom's
+    VkFramebuffer m_occlusionFramebuffer = VK_NULL_HANDLE;
+    VkExtent2D m_occlusionExtent{0, 0};
+    int m_occlusionScale = 1;  // scene pixels to one of its
+    bool m_wantOcclusion = false;
     VkFramebuffer m_sceneFramebuffer = VK_NULL_HANDLE, m_styleFramebuffer = VK_NULL_HANDLE;
     VkDescriptorSet m_styleSet = VK_NULL_HANDLE;
+    // Bloom's targets, each half the one before; made the first time it's on.
+    static constexpr int kMaxBloomLevels = 6;
+    struct BloomLevel {
+        Target target;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;  // to read it with
+        VkExtent2D extent{0, 0};
+    };
+    std::array<BloomLevel, kMaxBloomLevels> m_bloom{};
+    bool m_wantBloom = false;
+    int m_bloomLevels = 0;                       // in use (0 = not made)
+    VkDescriptorSet m_bloomSource = VK_NULL_HANDLE;  // the scene's colour
     TextureId m_output = 0;  // m_styled's slot in Renderer2D
     VkExtent2D m_extent{0, 0};
 

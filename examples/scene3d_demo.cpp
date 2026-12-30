@@ -3,6 +3,7 @@
 //   zig build scene3d-demo                                  # 1 pixel art, 2 cel, 3 smooth, P perspective,
 //                                                           # Q/E turn, WASD move, wheel zoom, Esc quits
 //   zig build scene3d-demo -- --style cel --screenshot out.png
+//   zig build scene3d-demo -- --with grade,rim,bloom,occlusion  # the optional lighting, any of it (F1-F4 toggle)
 #include "eng/platform/Input.h"
 #include "eng/platform/Window.h"
 #include "eng/render/Renderer2D.h"
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 
 using glm::vec2;
@@ -34,13 +36,14 @@ float noise(int x, int y) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string screenshot, styleName = "pixel";
+    std::string screenshot, styleName = "pixel", with;
     bool perspective = false;
     float turn = 45.0f;
     for (int i = 1; i < argc; ++i) {
         bool more = i + 1 < argc;
         if (more && !std::strcmp(argv[i], "--screenshot")) screenshot = argv[++i];
         else if (more && !std::strcmp(argv[i], "--style")) styleName = argv[++i];
+        else if (more && !std::strcmp(argv[i], "--with")) with = argv[++i];
         else if (more && !std::strcmp(argv[i], "--turn")) turn = std::strtof(argv[++i], nullptr);
         else if (!std::strcmp(argv[i], "--perspective")) perspective = true;
     }
@@ -48,6 +51,10 @@ int main(int argc, char** argv) {
         return n == "cel" ? eng::Style3D::cel() : n == "smooth" ? eng::Style3D::smooth() : eng::Style3D::pixelArt();
     };
     eng::Style3D style = styleOf(styleName);
+    // What a game may turn on besides (all off by default).
+    static const char* const kExtras[] = {"grade", "rim", "bloom", "occlusion"};
+    bool extra[std::size(kExtras)]{};
+    for (size_t i = 0; i < std::size(kExtras); ++i) extra[i] = with.find(kExtras[i]) != std::string::npos;
 
     eng::Window window("eng::Renderer3D demo", 1280, 720);
     eng::Renderer2D r2d(window, {.appName = "scene3d-demo"});
@@ -147,6 +154,8 @@ int main(int argc, char** argv) {
         if (held(GLFW_KEY_3)) style = styleOf("smooth");
         if (held(GLFW_KEY_P)) perspective = true;
         if (held(GLFW_KEY_O)) perspective = false;
+        for (size_t i = 0; i < std::size(kExtras); ++i)
+            if (input.keyPressed(GLFW_KEY_F1 + int(i))) extra[i] = !extra[i];
         cam.yaw += (float(held(GLFW_KEY_E)) - float(held(GLFW_KEY_Q))) * dt;
         vec2 move = cam.screenToGroundDir({float(held(GLFW_KEY_D)) - float(held(GLFW_KEY_A)), float(held(GLFW_KEY_S)) - float(held(GLFW_KEY_W))});
         cam.target += vec3(move.x, 0, move.y) * dt * 5.0f;
@@ -154,7 +163,13 @@ int main(int argc, char** argv) {
 
         if (!r2d.beginFrame()) continue;
         cam.pixelsPerUnit = 62.0f * r2d.screenSize().y / 720.0f;
-        r3d.begin(cam, env, style);
+        eng::Style3D look = style;
+        eng::Environment3D air = env;
+        if (extra[0]) look.tint = {1.04f, 1.0f, 0.95f}, look.contrast = 1.12f, look.lift = {0.02f, 0.015f, 0.05f};
+        if (extra[1]) air.rimColor = {0.75f, 0.85f, 1.0f}, air.rimIntensity = 0.8f;
+        if (extra[2]) look.bloom = 0.5f, look.glowBoost = 4.0f;
+        if (extra[3]) look.occlusion = 0.8f;
+        r3d.begin(cam, air, look);
         r3d.draw(groundMesh, I);
         for (vec3 p : {vec3(-4, 0, -4), vec3(1, 0, -4), vec3(-4, 0, 1)}) r3d.draw(pillar, place(p));
         r3d.draw(tree, place({-4.6f, 0, 5}));
@@ -162,7 +177,7 @@ int main(int argc, char** argv) {
         r3d.draw(crate, place({0.3f, 0, 4.6f}, 0.3f));
         r3d.draw(crate, place({1.2f, 0, 5.1f}, 1.1f));
         r3d.draw(crate, place({0.7f, 0.7f, 4.8f}, 0.7f, vec3(0.8f)));
-        r3d.draw(hero, place({0.2f, 0, 0.6f}, 0.9f));
+        r3d.draw(hero, place({0.2f, 0, 0.6f}, 0.9f), {.rim = 1.0f});
         r3d.draw(ball, place({2.0f, 0.5f, -1.6f}));
         r3d.draw(pillar, place({6.6f, 0, 3.4f}), {.tint = {1, 1, 1, 0.45f}});  // faded, as if it hid the player
         int i = 0;
