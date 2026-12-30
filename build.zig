@@ -50,6 +50,24 @@ const eng_sources = [_][]const u8{
     "src/ecs/Content.cpp",
     "src/ecs/Replication.cpp",
     "src/dev/Overlay.cpp",
+    "src/editor/ColorMixer.cpp",
+    "src/editor/Editor.cpp",
+    "src/editor/Game.cpp",
+    "src/editor/History.cpp",
+    "src/editor/ItemTool.cpp",
+    "src/editor/MapDocument.cpp",
+    "src/editor/PaintTool.cpp",
+    "src/editor/SkyTool.cpp",
+    "src/editor/TerrainMeshes.cpp",
+    "src/editor/TerrainTool.cpp",
+};
+/// eng::map, which has to give the same numbers on every machine: no fused
+/// multiply-adds, whatever the CPU offers.
+const map_sources = [_][]const u8{
+    "src/map/Terrain.cpp",
+    "src/map/Items.cpp",
+    "src/map/Brush.cpp",
+    "src/map/MapFolder.cpp",
 };
 
 /// Lua 5.4's core and the libraries eng::Scripts exposes. Not io, os, debug
@@ -234,6 +252,7 @@ pub fn build(b: *std.Build) void {
 
     // ── eng itself ───────────────────────────────────────────────────────────
     mod.addCSourceFiles(.{ .files = &eng_sources, .flags = &cxx_flags });
+    mod.addCSourceFiles(.{ .files = &map_sources, .flags = &(cxx_flags ++ .{"-ffp-contract=off"}) });
     // stb_truetype rasterizes font atlases: its own library, always built
     // ReleaseFast, or in Debug a new text size stalls a frame for ~80ms while
     // it bakes (a per-file -O2 flag loses to zig's Debug flags).
@@ -284,6 +303,29 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ── The map editor's demo: for Linux and Windows ─────────────────────────
+    //   zig build map-editor-demo [-- maps/name]             # build it and run it
+    //   zig build map-editor [-Dtarget=x86_64-windows-gnu]   # only put it in zig-out/map-editor/, ready to copy
+    {
+        const demo_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+        demo_mod.addCSourceFile(.{ .file = b.path("examples/map_editor_demo.cpp"), .flags = &cxx_flags });
+        demo_mod.linkLibrary(lib);
+        addPublicMacros(demo_mod, is_windows);
+        for (pc_headers_common) |pkg| addPkgConfigIncludes(b, demo_mod, pkg);
+        // No Steam: nothing in it is used, so nothing needs its library.
+        demo_mod.addObjectFile(if (is_windows) vulkanImportLib(b, b.path("third_party/vulkan/vulkan-1.def")) else .{ .cwd_relative = vulkanLoader(b) });
+        const demo = b.addExecutable(.{ .name = "map_editor_demo", .root_module = demo_mod });
+        if (target.query.glibc_version != null) demo.linker_allow_shlib_undefined = true;
+        const dir: std.Build.InstallDir = .{ .custom = "map-editor" };
+        const install = b.step("map-editor", "Put the map editor demo in zig-out/map-editor");
+        install.dependOn(&b.addInstallArtifact(demo, .{ .dest_dir = .{ .override = dir } }).step);
+        install.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("examples/fonts"), .install_dir = dir, .install_subdir = "fonts" }).step);
+        const run_demo = b.addRunArtifact(demo);
+        run_demo.setCwd(b.path("."));
+        run_demo.addPassthruArgs();
+        b.step("map-editor-demo", "Build and run the map editor's demo").dependOn(&run_demo.step);
+    }
+
     // ── zig build test ───────────────────────────────────────────────────────
     const test_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
     test_mod.addCSourceFile(.{ .file = b.path("tests/script_test.cpp"), .flags = &cxx_flags });
@@ -321,8 +363,17 @@ pub fn build(b: *std.Build) void {
     for (pc_headers_common) |pkg| addPkgConfigIncludes(b, repl_mod, pkg);
     repl_mod.linkLibrary(lib);
     const run_repl = b.addRunArtifact(b.addExecutable(.{ .name = "replication_test", .root_module = repl_mod }));
-    const test_step = b.step("test", "Run eng's own tests (scripting, ECS, the Lua bridge, content/mods, replication)");
+    // The map's data half, alone too: zig build map-test (-Dtarget=x86_64-windows-gnu -fwine).
+    const map_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    map_mod.addCSourceFile(.{ .file = b.path("tests/map_test.cpp"), .flags = &(cxx_flags ++ .{"-ffp-contract=off"}) });
+    for (pc_headers_common) |pkg| addPkgConfigIncludes(b, map_mod, pkg);
+    map_mod.linkLibrary(lib);
+    const run_map = b.addRunArtifact(b.addExecutable(.{ .name = "map_test", .root_module = map_mod }));
+    run_map.addDirectoryArg(b.path("tests/maps/hills"));
+    b.step("map-test", "Run eng::map's tests").dependOn(&run_map.step);
+    const test_step = b.step("test", "Run eng's own tests (scripting, ECS, the Lua bridge, content/mods, replication, maps)");
     test_step.dependOn(&run_repl.step);
+    test_step.dependOn(&run_map.step);
     test_step.dependOn(&run_content.step);
     test_step.dependOn(&run_test.step);
     test_step.dependOn(&run_ecs.step);
@@ -481,11 +532,7 @@ pub fn link(b: *std.Build, exe: *std.Build.Step.Compile, eng_dep: *std.Build.Dep
     addPublicMacros(m, is_windows);
     for (pc_headers_common) |pkg| addPkgConfigIncludes(b, m, pkg);
     if (is_windows) {
-        // vulkan-1.dll import library, generated from the loader's export list.
-        const dlltool = b.addSystemCommand(&.{ b.graph.zig_exe, "dlltool", "-m", "i386:x86-64", "-d" });
-        dlltool.addFileArg(eng_dep.path("third_party/vulkan/vulkan-1.def"));
-        dlltool.addArg("-l");
-        m.addObjectFile(dlltool.addOutputFileArg("libvulkan-1.a"));
+        m.addObjectFile(vulkanImportLib(b, eng_dep.path("third_party/vulkan/vulkan-1.def")));
     } else {
         m.addObjectFile(.{ .cwd_relative = vulkanLoader(b) });
         // An old-glibc target (x86_64-linux-gnu.2.31) links against this
@@ -510,6 +557,14 @@ pub fn linkHeadless(b: *std.Build, exe: *std.Build.Step.Compile, eng_dep: *std.B
     const m = exe.root_module;
     m.linkLibrary(eng_dep.artifact("eng"));
     addPublicMacros(m, m.resolved_target.?.result.os.tag == .windows);
+}
+
+/// vulkan-1.dll's import library, generated from the loader's export list.
+fn vulkanImportLib(b: *std.Build, def: std.Build.LazyPath) std.Build.LazyPath {
+    const dlltool = b.addSystemCommand(&.{ b.graph.zig_exe, "dlltool", "-m", "i386:x86-64", "-d" });
+    dlltool.addFileArg(def);
+    dlltool.addArg("-l");
+    return dlltool.addOutputFileArg("libvulkan-1.a");
 }
 
 /// The build machine's Vulkan loader, linked only for its soname

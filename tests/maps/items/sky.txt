@@ -1,0 +1,12 @@
+eng-map-sky 1
+own
+sun-turn 12.345
+sun-height 53
+sun-color 255 242 217
+sun-strength 1
+light-above 82 92 117
+light-below 46 38 41
+sky 1 2 3
+fog 0 90.5
+mist -2.5 4
+end
