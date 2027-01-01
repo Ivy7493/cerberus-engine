@@ -142,11 +142,13 @@ const shaders = [_][]const u8{
 const shader_includes = [_][]const u8{"scene3d.glsl"};
 
 const steam_sdk = "third_party/steamworks";
+const physx = @import("third_party/physx/sources.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const steam = b.option(bool, "steam", "Link Steamworks (lobbies + P2P transport)") orelse true;
+    const physics = b.option(bool, "physics", "Build eng::physics (PhysX), as the library eng_physics") orelse false;
     const os = target.result.os.tag;
     if (os != .linux and os != .windows) @panic("eng builds for Linux and Windows only");
     const is_windows = os == .windows;
@@ -275,6 +277,46 @@ pub fn build(b: *std.Build) void {
     lib.installHeader(clay.path("clay.h"), "clay.h");
     if (steam) lib.installHeadersDirectory(b.path(steam_sdk ++ "/public/steam"), "steam", .{});
     b.installArtifact(lib);
+
+    // ── eng::physics: PhysX and the layer over it ───────────────────────────
+    // A library of its own, for games that ask (a minute to build the first
+    // time). Always optimized, for the oldest CPU and without fused
+    // multiply-adds, so that it gives the same numbers in every build.
+    const px_target = b.resolveTargetQuery(blk: {
+        var q = target.query;
+        q.cpu_arch = .x86_64;
+        q.os_tag = os;
+        q.abi = target.result.abi;
+        q.cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v2 };
+        q.cpu_features_add = .empty;
+        q.cpu_features_sub = .empty;
+        break :blk q;
+    });
+    const px_mod = b.createModule(.{ .target = px_target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true });
+    const px_flags = [_][]const u8{
+        "-std=c++20", "-w", "-ffp-contract=off", "-fno-strict-aliasing", "-DNDEBUG", "-DPX_PHYSX_STATIC_LIB", "-DDISABLE_CUDA_PHYSX", "-DPX_SUPPORT_PVD=0", "-DPX_SUPPORT_OMNI_PVD=0",
+    };
+    const px_root = b.path("third_party/physx");
+    px_mod.addCSourceFiles(.{ .root = px_root, .files = &physx.common, .flags = &px_flags });
+    px_mod.addCSourceFiles(.{ .root = px_root, .files = if (is_windows) &physx.windows else &physx.linux, .flags = &px_flags });
+    px_mod.addCSourceFile(.{ .file = b.path("src/physics/Physics.cpp"), .flags = &px_flags });
+    px_mod.addIncludePath(b.path("include"));
+    px_mod.addIncludePath(b.path("third_party/physx/include"));
+    for (physx.includes) |dir| px_mod.addIncludePath(b.path(b.fmt("third_party/physx/{s}", .{dir})));
+    for (pc_headers_common) |pkg| addPkgConfigIncludes(b, px_mod, pkg);
+    if (is_windows) px_mod.linkSystemLibrary("ws2_32", .{});
+    const px_lib = b.addLibrary(.{ .name = "eng_physics", .linkage = .static, .root_module = px_mod });
+    if (physics) b.installArtifact(px_lib);
+    const pt_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    pt_mod.addCSourceFile(.{ .file = b.path("tests/physics_test.cpp"), .flags = &(cxx_flags ++ .{"-ffp-contract=off"}) });
+    pt_mod.addIncludePath(b.path("include"));
+    for (pc_headers_common) |pkg| addPkgConfigIncludes(b, pt_mod, pkg);
+    pt_mod.linkLibrary(px_lib);
+    const physics_test = b.addExecutable(.{ .name = "physics_test", .root_module = pt_mod });
+    const run_physics = b.addRunArtifact(physics_test);
+    const physics_step = b.step("physics-test", "Run eng::physics' tests (-Dtarget=x86_64-windows-gnu -fwine for Windows')");
+    physics_step.dependOn(&run_physics.step);
+    physics_step.dependOn(&b.addInstallArtifact(physics_test, .{}).step);
 
     // ── Demos: visual checks for a module each (Linux dev builds) ───────────
     //   zig build ui-demo      [-- --screenshot out.png] [-- --fonts dir]
