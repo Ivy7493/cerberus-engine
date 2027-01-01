@@ -35,6 +35,7 @@ const eng_sources = [_][]const u8{
     "src/render/Shapes.cpp",
     "src/render/DrawList.cpp",
     "src/render3d/Mesh3D.cpp",
+    "src/render3d/ModelFile.cpp",
     "src/render3d/Renderer3D.cpp",
     "src/ui/Ui.cpp",
     "src/ui/Widgets.cpp",
@@ -371,7 +372,14 @@ pub fn build(b: *std.Build) void {
     const run_map = b.addRunArtifact(b.addExecutable(.{ .name = "map_test", .root_module = map_mod }));
     run_map.addDirectoryArg(b.path("tests/maps/hills"));
     b.step("map-test", "Run eng::map's tests").dependOn(&run_map.step);
-    const test_step = b.step("test", "Run eng's own tests (scripting, ECS, the Lua bridge, content/mods, replication, maps)");
+    const model_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    model_mod.addCSourceFile(.{ .file = b.path("tests/model_test.cpp"), .flags = &cxx_flags });
+    for (pc_headers_common) |pkg| addPkgConfigIncludes(b, model_mod, pkg);
+    model_mod.linkLibrary(lib);
+    const run_model = b.addRunArtifact(b.addExecutable(.{ .name = "model_test", .root_module = model_mod }));
+    run_model.addDirectoryArg(b.path("tests/models"));
+    const test_step = b.step("test", "Run eng's own tests (scripting, ECS, the Lua bridge, content/mods, replication, maps, model files)");
+    test_step.dependOn(&run_model.step);
     test_step.dependOn(&run_repl.step);
     test_step.dependOn(&run_map.step);
     test_step.dependOn(&run_content.step);
